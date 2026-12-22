@@ -1,10 +1,18 @@
 // --- BOXING BETTING LEDGER (สมุดบัญชีเล่นมวย) CORE LOGIC ---
 
+// Small settings live beside the ledger; losing one must never break the app.
+function readSetting(key) {
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function writeSetting(key, value) {
+  try { localStorage.setItem(key, value); return true; } catch (e) { return false; }
+}
+
 // --- 1. Sound Generator (Subtle, Clean UI Chimes via Web Audio API) ---
 class CleanSoundManager {
   constructor() {
     this.ctx = null;
-    this.enabled = true;
+    this.enabled = readSetting('SOUND_ENABLED') !== 'false';
   }
 
   init() {
@@ -16,6 +24,7 @@ class CleanSoundManager {
   toggle() {
     this.init();
     this.enabled = !this.enabled;
+    writeSetting('SOUND_ENABLED', String(this.enabled));
     return this.enabled;
   }
 
@@ -126,77 +135,101 @@ function seedInitialBettingData() {
     });
   }
 
-  // Pre-seed mock transactions for demonstration
-  const today = new Date();
-  const getPastDateStr = (daysAgo) => {
-    const d = new Date();
-    d.setDate(today.getDate() - daysAgo);
-    return localDateString(d);
-  };
-
-  ledgerState.transactions = [
-    // Today
-    { id: 't-1', date: getPastDateStr(0), channelId: 1, gross: 12000, commPct: 5, net: 11400, isTransferred: true },
-    { id: 't-2', date: getPastDateStr(0), channelId: 2, gross: -4000, commPct: 5, net: -4000, isTransferred: false },
-    { id: 't-3', date: getPastDateStr(0), channelId: 3, gross: 8500, commPct: 3, net: 8245, isTransferred: false },
-    
-    // Yesterday
-    { id: 't-4', date: getPastDateStr(1), channelId: 5, gross: -6000, commPct: 5, net: -6000, isTransferred: true },
-    { id: 't-5', date: getPastDateStr(1), channelId: 6, gross: 15000, commPct: 5, net: 14250, isTransferred: true },
-    
-    // 3 Days ago
-    { id: 't-6', date: getPastDateStr(3), channelId: 10, gross: 20000, commPct: 5, net: 19000, isTransferred: true },
-    { id: 't-7', date: getPastDateStr(3), channelId: 13, gross: -8000, commPct: 5, net: -8000, isTransferred: false },
-    
-    // 4 Days ago
-    { id: 't-8', date: getPastDateStr(4), channelId: 2, gross: 5000, commPct: 5, net: 4750, isTransferred: true },
-    
-    // 7 Days ago
-    { id: 't-9', date: getPastDateStr(7), channelId: 1, gross: 9000, commPct: 5, net: 8550, isTransferred: true },
-    { id: 't-10', date: getPastDateStr(7), channelId: 7, gross: -2500, commPct: 5, net: -2500, isTransferred: true }
-  ];
+  // A new ledger starts empty: sample amounts would be mistaken for real money.
+  ledgerState.transactions = [];
 }
 
 // Storage Helpers
+const STORAGE_KEY = 'BOXING_BET_LEDGER_STATE';
+const PREVIOUS_KEY = 'BOXING_BET_LEDGER_PREV';       // copy taken before import / clear, for "กู้คืน"
+const UNREADABLE_KEY = 'BOXING_BET_LEDGER_UNREADABLE'; // raw text kept when saved data cannot be parsed
+
+function ledgerSnapshot() {
+  return JSON.stringify({ channels: ledgerState.channels, transactions: ledgerState.transactions });
+}
+
 function saveToStorage() {
-  localStorage.setItem('BOXING_BET_LEDGER_STATE', JSON.stringify({
-    channels: ledgerState.channels,
-    transactions: ledgerState.transactions
+  const ok = writeSetting(STORAGE_KEY, ledgerSnapshot());
+  if (!ok) alert('⚠️ บันทึกลงเครื่องไม่สำเร็จ พื้นที่เก็บข้อมูลอาจเต็ม\nกรุณากดสำรองข้อมูลทันที ก่อนปิดแอป');
+  return ok;
+}
+
+function normalizeTransactions(transactions) {
+  return transactions.map(t => {
+    if (t.commType === undefined) {
+      t.commType = 'pct';
+      t.commVal = t.commPct !== undefined ? t.commPct : 5;
+    }
+    return t;
+  });
+}
+
+// Returns false when saved data exists but cannot be read (the raw text is kept, not overwritten).
+function loadFromStorage() {
+  const data = readSetting(STORAGE_KEY);
+  if (!data) {
+    seedInitialBettingData();
+    return true;
+  }
+  try {
+    const parsed = JSON.parse(data);
+    ledgerState.channels = parsed.channels || [];
+    ledgerState.transactions = normalizeTransactions(parsed.transactions || []);
+
+    // Safety check: Ensure we have exactly 13 channels
+    while (ledgerState.channels.length < 13) {
+      const nextId = ledgerState.channels.length + 1;
+      ledgerState.channels.push({ id: nextId, name: `ช่องทางมวย ${nextId}`, defaultComm: 5 });
+    }
+    ledgerState.channels.forEach(ch => {
+      if (ch.defaultComm === undefined) ch.defaultComm = 5;
+    });
+    return true;
+  } catch (e) {
+    console.error('Saved ledger could not be read; keeping the raw copy.', e);
+    writeSetting(UNREADABLE_KEY, data);
+    seedInitialBettingData();
+    return false;
+  }
+}
+
+// Keep the ledger as it is now, so an import or a clear can be reversed later.
+function keepPreviousCopy(reason) {
+  return writeSetting(PREVIOUS_KEY, JSON.stringify({
+    at: Date.now(), reason, channels: ledgerState.channels, transactions: ledgerState.transactions
   }));
 }
 
-function loadFromStorage() {
-  const data = localStorage.getItem('BOXING_BET_LEDGER_STATE');
-  if (data) {
-    try {
-      const parsed = JSON.parse(data);
-      ledgerState.channels = parsed.channels || [];
-      ledgerState.transactions = (parsed.transactions || []).map(t => {
-        if (t.commType === undefined) {
-          t.commType = 'pct';
-          t.commVal = t.commPct !== undefined ? t.commPct : 5;
-        }
-        return t;
-      });
-      
-      // Safety check: Ensure we have exactly 13 channels
-      if (ledgerState.channels.length < 13) {
-        const missingCount = 13 - ledgerState.channels.length;
-        for (let i = 1; i <= missingCount; i++) {
-          const nextId = ledgerState.channels.length + 1;
-          ledgerState.channels.push({ id: nextId, name: `ช่องทางมวย ${nextId}`, defaultComm: 5 });
-        }
-      }
-      ledgerState.channels.forEach(ch => {
-        if (ch.defaultComm === undefined) ch.defaultComm = 5;
-      });
-    } catch (e) {
-      console.error("Storage corrupt, seeding defaults.", e);
-      seedInitialBettingData();
-    }
-  } else {
-    seedInitialBettingData();
-  }
+function readPreviousCopy() {
+  try {
+    const copy = JSON.parse(readSetting(PREVIOUS_KEY));
+    return copy && Array.isArray(copy.channels) && Array.isArray(copy.transactions) ? copy : null;
+  } catch (e) { return null; }
+}
+
+// Swap the ledger with the kept copy (restoring twice returns to where you were).
+function restorePreviousCopy() {
+  const copy = readPreviousCopy();
+  if (!copy) return null;
+  keepPreviousCopy('ก่อนกู้คืน');
+  ledgerState.channels = copy.channels;
+  ledgerState.transactions = normalizeTransactions(copy.transactions);
+  saveToStorage();
+  return copy;
+}
+
+// --- Backup reminder: the ledger exists only on this phone ---
+const BACKUP_REMIND_DAYS = 7;
+const DAY_MS = 86400000;
+
+// null = nothing to remind; otherwise { days } since the last backup (days: null = never)
+function backupReminder(now = Date.now()) {
+  if (ledgerState.transactions.length < 5) return null;
+  if (now < Number(readSetting('BACKUP_SNOOZE_UNTIL') || 0)) return null;
+  const last = Number(readSetting('LAST_BACKUP_AT') || 0);
+  if (!last) return { days: null };
+  const days = Math.floor((now - last) / DAY_MS);
+  return days >= BACKUP_REMIND_DAYS ? { days } : null;
 }
 
 // --- 3. UI Helpers ---
@@ -206,28 +239,85 @@ function formatBaht(value) {
   return `${isNeg ? '-' : ''}฿${absVal.toLocaleString('th-TH')}`;
 }
 
-function showToast(message) {
+// Plain amount with separators, at most satang precision, never "-0".
+function formatNum(value) {
+  const rounded = Math.round(value * 100) / 100 || 0;
+  return rounded.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function signedNum(value) {
+  return (value > 0 ? '+' : '') + formatNum(value);
+}
+
+function thaiDate(dateStr, options = { weekday: 'short', day: 'numeric', month: 'short', year: '2-digit' }) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('th-TH', options);
+}
+
+let toastTimer = null;
+// action (optional): { label, run } shows a button, e.g. undo, and keeps the toast longer.
+function showToast(message, action) {
   const toast = document.getElementById('toast-banner');
-  const toastText = document.getElementById('toast-banner-text');
-  
-  toastText.innerText = message;
+  const button = document.getElementById('toast-action');
+  document.getElementById('toast-banner-text').textContent = message;
+  button.style.display = action ? 'inline-block' : 'none';
+  button.textContent = action ? action.label : '';
+  button.onclick = action ? () => { toast.classList.remove('show'); action.run(); } : null;
   toast.classList.add('show');
-  
-  setTimeout(() => {
-    toast.classList.remove('show');
-  }, 2200);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), action ? 7000 : 2200);
 }
 
 // --- 4. Main Calculations & Aggregators ---
 
-// Single source of truth for computing commission on one transaction.
-// Handles current records (commType: 'flat'|'pct' + commVal) and falls back
-// gracefully for any legacy records that only ever had commPct.
+// The only commission formula in the app: every screen and form goes through it.
+// Commission applies to winnings only; a flat amount never exceeds the winnings.
+function calcCommission(gross, commType, commVal) {
+  if (!(gross > 0)) return 0;
+  const raw = commType === 'flat' ? Math.min(commVal, gross) : gross * (commVal / 100);
+  return Math.round(raw * 100) / 100;
+}
+
+// Falls back for legacy records that only ever had commPct.
 function getTxCommission(t) {
-  if (!(t.gross > 0)) return 0;
-  const commType = t.commType || 'pct';
-  const commVal = t.commVal !== undefined ? t.commVal : (t.commPct || 0);
-  return commType === 'flat' ? Math.min(commVal, t.gross) : t.gross * (commVal / 100);
+  return calcCommission(t.gross, t.commType || 'pct', t.commVal !== undefined ? t.commVal : (t.commPct || 0));
+}
+
+// Money still to come in and money still to go out are different debts:
+// netting them would show 0 while both transfers are outstanding.
+function splitPending(transactions) {
+  let receivable = 0, payable = 0, count = 0;
+  for (const t of transactions) {
+    if (t.isTransferred) continue;
+    count++;
+    if (t.net >= 0) receivable += t.net; else payable -= t.net;
+  }
+  return { receivable, payable, count };
+}
+
+function pendingText(split) {
+  const parts = [];
+  if (split.receivable > 0) parts.push(`รอรับ ${formatNum(split.receivable)}`);
+  if (split.payable > 0) parts.push(`ต้องจ่าย ${formatNum(split.payable)}`);
+  return parts.join(' · ');
+}
+
+// Net result of today, this Mon-Sun week and this month.
+function currentPeriodTotals(today = localDateString()) {
+  const week = getWeekInfo(today).key, month = today.slice(0, 7);
+  const totals = { today: 0, week: 0, month: 0, todayCount: 0, weekCount: 0, monthCount: 0 };
+  for (const t of ledgerState.transactions) {
+    if (t.date === today) { totals.today += t.net; totals.todayCount++; }
+    if (getWeekInfo(t.date).key === week) { totals.week += t.net; totals.weekCount++; }
+    if (t.date.slice(0, 7) === month) { totals.month += t.net; totals.monthCount++; }
+  }
+  return totals;
+}
+
+// "12,500" / "฿500" / "-3000" -> number, NaN when it is not an amount
+function parseAmount(text) {
+  const clean = String(text).replace(/[,\s฿]/g, '').replace(/^[−–]/, '-');
+  return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(clean) ? Number(clean) : NaN;
 }
 
 function calculateBetFinancials() {
@@ -304,16 +394,6 @@ function formatAge(hours) {
   return hours >= 48 ? `${Math.floor(hours / 24)} วัน` : `${hours} ชม.`;
 }
 
-function signedBaht(value) {
-  return (value > 0 ? '+' : '') + formatBaht(value);
-}
-
-function summarizeOverdue(overdue) {
-  let won = 0, lost = 0;
-  overdue.forEach(o => { if (o.tx.net >= 0) won += o.tx.net; else lost += o.tx.net; });
-  return { won, lost };
-}
-
 // Returns { key, label } for the Mon-Sun calendar week containing dateStr.
 // `key` is a stable "YYYY-MM-DD" (the Monday, in the underlying Gregorian
 // calendar) so weeks always sort correctly even across month/year boundaries.
@@ -387,29 +467,62 @@ function renderDashboard() {
   document.getElementById('total-comm-deducted').innerText = formatBaht(stats.totalComm);
   document.getElementById('total-settled-balance').innerText = formatBaht(stats.totalSettled);
   
-  const pendingEl = document.getElementById('total-pending-balance');
-  pendingEl.innerText = formatBaht(stats.totalPending);
-  
-  // Highlight pending in red/amber if there are outstanding funds to settle
-  if (stats.totalPending > 0) {
-    pendingEl.style.color = 'var(--pending-color)';
-  } else if (stats.totalPending < 0) {
-    pendingEl.style.color = 'var(--loss-color)';
-  } else {
-    pendingEl.style.color = 'var(--primary)';
-  }
+  const pending = splitPending(ledgerState.transactions);
+  document.getElementById('total-receivable').textContent = formatNum(pending.receivable);
+  document.getElementById('total-payable').textContent = formatNum(pending.payable);
 
   // Update dynamic description texts with item counts
-  const totalCount = ledgerState.transactions.length;
-  document.getElementById('balance-desc').innerText = `สุทธิจากรายการเล่นทั้งหมด ${totalCount} รายการ`;
-  document.getElementById('settled-desc').innerText = `โอนเคลียร์เรียบร้อยแล้ว ${stats.countSettled} รายการ`;
-  document.getElementById('pending-desc').innerText = `ค้างโอนสะสมอยู่ ${stats.countPending} รายการ`;
+  document.getElementById('balance-desc').textContent = `จากทั้งหมด ${ledgerState.transactions.length} รายการ`;
+  document.getElementById('settled-desc').textContent = `โอนแล้ว ${stats.countSettled} รายการ`;
+  document.getElementById('pending-desc').textContent = pending.count ? `ค้างอยู่ ${pending.count} รายการ` : 'ไม่มียอดค้าง';
+
+  const totals = currentPeriodTotals();
+  for (const key of ['today', 'week', 'month']) {
+    const el = document.getElementById(`period-${key}`);
+    const count = totals[`${key}Count`];
+    el.textContent = count ? signedNum(totals[key]) : '—';
+    el.className = `period-val ${!count || totals[key] === 0 ? '' : totals[key] > 0 ? 'text-profit' : 'text-loss'}`;
+    document.getElementById(`period-${key}-count`).textContent = `${count} รายการ`;
+  }
+
+  renderBackupReminder();
 
   // Render recent 8 active days column bars
   renderDailyChart();
 
   // Refresh overdue-transfer alerts (header badge, dashboard banner, panel, app icon badge)
   renderOverdueAlerts();
+}
+
+function renderBackupReminder() {
+  const last = Number(readSetting('LAST_BACKUP_AT') || 0);
+  const note = document.getElementById('last-backup-note');
+  if (note) {
+    note.textContent = last
+      ? `สำรองล่าสุด ${new Date(last).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' })}`
+      : 'ยังไม่เคยสำรองข้อมูล';
+  }
+  const restoreBtn = document.getElementById('btn-restore-previous');
+  const previous = readPreviousCopy();
+  if (restoreBtn) {
+    restoreBtn.style.display = previous ? 'flex' : 'none';
+    if (previous) restoreBtn.textContent = `↩️ กู้คืนข้อมูลชุดก่อนหน้า (${previous.transactions.length} รายการ)`;
+  }
+  const banner = document.getElementById('backup-banner');
+  const reminder = backupReminder();
+  banner.style.display = reminder ? 'flex' : 'none';
+  if (reminder) {
+    document.getElementById('backup-banner-title').textContent =
+      reminder.days === null ? 'ยังไม่เคยสำรองข้อมูล' : `ไม่ได้สำรองข้อมูลมา ${reminder.days} วัน`;
+  }
+}
+
+// Everything that shows money, redrawn together so no tab is left with old numbers.
+function refreshAll() {
+  renderDashboard();
+  renderLedgerTable();
+  renderChannels();
+  renderPeriodSummaries();
 }
 
 // --- Overdue alert UI ---
@@ -428,15 +541,11 @@ function renderOverdueAlerts() {
   const banner = document.getElementById('overdue-banner');
   if (banner) {
     if (count > 0) {
-      const { won, lost } = summarizeOverdue(overdue);
-      const parts = [];
-      if (won > 0) parts.push(`ได้ ${formatBaht(won)}`);
-      if (lost < 0) parts.push(`เสีย ${formatBaht(Math.abs(lost))}`);
       banner.innerHTML = `
         <span class="overdue-banner-icon">⏰</span>
         <div class="overdue-banner-text">
           <strong>ค้างโอนเกิน ${PENDING_ALERT_HOURS} ชม. ${count} รายการ</strong>
-          <span>${parts.join(' · ')} · เก่าสุดค้าง ${formatAge(overdue[0].ageHours)}</span>
+          <span>${pendingText(splitPending(overdue.map(o => o.tx)))} · เก่าสุด ${formatAge(overdue[0].ageHours)}</span>
         </div>
         <span class="overdue-banner-cta">ดูรายการ ›</span>`;
       banner.style.display = 'flex';
@@ -473,9 +582,9 @@ function renderAlertPanel(overdue) {
         <div class="alert-row">
           <div class="alert-row-main">
             <div class="alert-row-title">${escapeHtml(channelName)}</div>
-            <div class="alert-row-meta">${dateLabel} · ค้าง ${formatAge(ageHours)}</div>
+            <div class="alert-row-meta">${tx.net >= 0 ? 'รอรับ' : 'ต้องจ่าย'} · ${dateLabel} · ค้าง ${formatAge(ageHours)}</div>
           </div>
-          <div class="alert-row-amt ${amtClass}">${signedBaht(tx.net)}</div>
+          <div class="alert-row-amt ${amtClass}">${signedNum(tx.net)}</div>
           <button class="alert-row-done" data-id="${escapeHtml(tx.id)}">โอนแล้ว</button>
         </div>`;
     }).join('');
@@ -579,7 +688,7 @@ function renderDailyChart() {
     col.className = 'column-col';
     col.innerHTML = `
       <div class="column-fill ${isProfit ? 'profit' : 'loss'}" style="height: ${heightPercent}%">
-        <span class="column-val">${net !== 0 ? (isProfit ? '+' : '-') + absVal.toLocaleString() : '0'}</span>
+        <span class="column-val">${signedNum(net)}</span>
       </div>
       <span class="column-label">${label}</span>
     `;
@@ -610,16 +719,20 @@ function renderLedgerTable() {
     return matchesChannel && matchesStatus && matchesDate;
   });
 
-  // Sort by date desc
-  filtered.sort((a,b) => new Date(b.date) - new Date(a.date));
+  // Newest day first; within a day, the latest recorded first
+  const order = new Map(ledgerState.transactions.map((t, i) => [t.id, i]));
+  filtered.sort((a, b) => b.date.localeCompare(a.date) || order.get(b.id) - order.get(a.id));
+
+  renderLedgerTotals(filtered, filterChannel !== 'all' || filterStatus !== 'all' || !!filterDate);
 
   const totalFiltered = filtered.length;
   const loadMoreContainer = document.getElementById('ledger-load-more-container');
 
+  const emptyText = ledgerState.transactions.length ? 'ไม่มีรายการตรงกับตัวกรองนี้' : 'ยังไม่มีรายการ เริ่มบันทึกยอดแรกที่หน้าภาพรวม';
   if (totalFiltered === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:32px;">ไม่พบรายการบัญชีมวยที่ระบุ</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:32px;">${emptyText}</td></tr>`;
     if (mobileContainer) {
-      mobileContainer.innerHTML = `<p style="text-align:center; color:var(--muted); padding:24px;">ไม่พบรายการบัญชีมวยที่ระบุ</p>`;
+      mobileContainer.innerHTML = `<p style="text-align:center; color:var(--muted); padding:24px;">${emptyText}</p>`;
     }
     if (loadMoreContainer) loadMoreContainer.style.display = 'none';
     return;
@@ -632,91 +745,63 @@ function renderLedgerTable() {
   const tbodyFragment = document.createDocumentFragment();
   const mobileFragment = document.createDocumentFragment();
 
+  // Day totals cover every matching entry, not only the ones on screen
+  const dayNet = new Map(), dayCount = new Map();
+  filtered.forEach(t => {
+    dayNet.set(t.date, (dayNet.get(t.date) || 0) + t.net);
+    dayCount.set(t.date, (dayCount.get(t.date) || 0) + 1);
+  });
+  let currentDay = null;
+
   itemsToRender.forEach(t => {
     const channel = ledgerState.channels.find(c => c.id === t.channelId);
-    const channelName = channel ? channel.name : `ช่องทางมวย ${t.channelId}`;
-
-    const grossText = t.gross >= 0 ? `+${t.gross.toLocaleString()}` : t.gross.toLocaleString();
-    const grossClass = t.gross >= 0 ? 'text-profit' : 'text-loss';
-    
-    const netText = t.net >= 0 ? `+${t.net.toLocaleString()}` : t.net.toLocaleString();
+    const channelName = escapeHtml(channel ? channel.name : `ช่องทางมวย ${t.channelId}`);
+    const id = escapeHtml(t.id);
     const netClass = t.net >= 0 ? 'text-profit' : 'text-loss';
-
-    const commType = t.commType || 'pct';
-    const commVal = t.commVal !== undefined ? t.commVal : (t.commPct || 0);
-
-    const commText = t.gross > 0 ? 
-      (commType === 'flat' ? `฿${commVal.toLocaleString()}` : `${commVal}%`) : '-';
-
-    const statusBadge = t.isTransferred ? 
-      `<div class="table-checkbox-label transferred" data-id="${t.id}">✔️ โอนแล้ว</div>` :
-      `<div class="table-checkbox-label pending" data-id="${t.id}">❌ ยังไม่โอน</div>`;
+    const grossClass = t.gross >= 0 ? 'text-profit' : 'text-loss';
+    const commission = getTxCommission(t);
+    const commRate = t.commType === 'flat' ? 'เหมา' : `${formatNum(t.commVal)}%`;
 
     // 1. Desktop Table Row
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td style="font-family:var(--font-en); font-size:0.8rem; font-weight:600;">${t.date}</td>
+      <td style="font-weight:500; white-space:nowrap">${thaiDate(t.date)}</td>
       <td style="font-weight: 500">${channelName}</td>
-      <td style="text-align: right;" class="${grossClass}">${grossText}</td>
-      <td style="text-align: right; font-family:var(--font-en); color:var(--primary-light)">${commText}</td>
-      <td style="text-align: right;" class="${netClass}">${netText}</td>
-      <td style="text-align: center">${statusBadge}</td>
+      <td style="text-align: right;" class="${grossClass}">${signedNum(t.gross)}</td>
+      <td style="text-align: right; color:var(--primary-light)">${commission > 0 ? `${formatNum(commission)} (${commRate})` : '-'}</td>
+      <td style="text-align: right;" class="${netClass}">${signedNum(t.net)}</td>
       <td style="text-align: center">
-        <button class="btn-delete-row btn-delete-bet" data-id="${t.id}" title="ลบรายการ">🗑️</button>
+        <button type="button" class="table-checkbox-label status-toggle ${t.isTransferred ? 'transferred' : 'pending'}" data-id="${id}">${t.isTransferred ? '✔️ โอนแล้ว' : '❌ ยังไม่โอน'}</button>
+      </td>
+      <td style="text-align: center; white-space:nowrap">
+        <button type="button" class="btn-delete-row btn-edit-bet" data-id="${id}" title="แก้ไขรายการ">✏️</button>
+        <button type="button" class="btn-delete-row btn-delete-bet" data-id="${id}" title="ลบรายการ">🗑️</button>
       </td>
     `;
     tbodyFragment.appendChild(tr);
 
-    // 2. Mobile Card
+    // 2. Mobile: one header per day, then compact rows
     if (mobileContainer) {
-      const cardEl = document.createElement('div');
-      const isProfitCard = t.net >= 0;
-      cardEl.className = `ledger-mobile-card ${isProfitCard ? 'profit-card' : 'loss-card'}`;
-      
-      const commDeductedVal = t.gross > 0 ? 
-        (commType === 'flat' ? Math.min(commVal, t.gross) : Math.round(t.gross * (commVal / 100))) : 0;
-      const formattedCommDeducted = commDeductedVal > 0 ? `-${commDeductedVal.toLocaleString()}` : '-';
-
-      const mobileStatusBadge = t.isTransferred ? 
-        `<div class="mobile-status-btn transferred" data-id="${t.id}">🟢 โอนแล้ว</div>` :
-        `<div class="mobile-status-btn pending" data-id="${t.id}">🔴 ยังไม่โอน</div>`;
-
-      const commTagText = commType === 'flat' ? `ค่าคอม ฿${commVal.toLocaleString()}` : `ค่าคอมมิชชั่น ${commVal}%`;
-
-      cardEl.innerHTML = `
-        <div class="ledger-mobile-card-header">
-          <span class="ledger-mobile-card-date">📅 ${t.date}</span>
-          <button class="btn-delete-mobile btn-delete-bet" data-id="${t.id}">🗑️ ลบ</button>
-        </div>
-        
-        <div class="ledger-mobile-card-body">
-          <div class="ledger-mobile-card-info">
-            <div class="ledger-mobile-card-channel">🥊 ${channelName}</div>
-            <div class="ledger-mobile-card-comm-tag">${commTagText}</div>
-          </div>
-          <div class="ledger-mobile-card-net">
-            <span class="ledger-mobile-card-net-label">ยอดสุทธิ</span>
-            <span class="ledger-mobile-card-net-val ${netClass}">${netText}</span>
-          </div>
-        </div>
-        
-        <div class="ledger-mobile-card-details">
-          <div class="ledger-mobile-card-detail-item">
-            <span class="ledger-mobile-card-detail-label">ยอดดิบ (Gross)</span>
-            <span class="ledger-mobile-card-detail-val ${grossClass}">${grossText}</span>
-          </div>
-          <div class="ledger-mobile-card-detail-item" style="text-align: right;">
-            <span class="ledger-mobile-card-detail-label">โดนหักคอม</span>
-            <span class="ledger-mobile-card-detail-val" style="color:var(--loss-color);">${formattedCommDeducted}</span>
-          </div>
-        </div>
-        
-        <div class="ledger-mobile-card-footer">
-          <span style="font-size: 0.72rem; color: var(--muted);">แตะปุ่มเพื่อเปลี่ยนสถานะ</span>
-          ${mobileStatusBadge}
-        </div>
-      `;
-      mobileFragment.appendChild(cardEl);
+      if (t.date !== currentDay) {
+        currentDay = t.date;
+        const net = dayNet.get(t.date);
+        const head = document.createElement('div');
+        head.className = 'ledger-day-head';
+        head.innerHTML = `
+          <span>${thaiDate(t.date)} <small>${dayCount.get(t.date)} รายการ</small></span>
+          <span class="${net >= 0 ? 'text-profit' : 'text-loss'}">${signedNum(net)}</span>`;
+        mobileFragment.appendChild(head);
+      }
+      const row = document.createElement('div');
+      row.className = `ledger-row ${t.net >= 0 ? 'win' : 'lose'}`;
+      row.innerHTML = `
+        <button type="button" class="ledger-row-main btn-edit-bet" data-id="${id}" aria-label="แก้ไขรายการ ${channelName}">
+          <span class="ledger-row-name">${channelName}</span>
+          <span class="ledger-row-meta">${commission > 0 ? `ได้ ${formatNum(t.gross)} หักคอม ${formatNum(commission)}` : 'แก้ไข'}</span>
+        </button>
+        <span class="ledger-row-net ${netClass}">${signedNum(t.net)}</span>
+        <button type="button" class="mobile-status-btn status-toggle ${t.isTransferred ? 'transferred' : 'pending'}" data-id="${id}">${t.isTransferred ? 'โอนแล้ว' : 'ยังไม่โอน'}</button>`;
+      mobileFragment.appendChild(row);
     }
   });
 
@@ -731,39 +816,62 @@ function renderLedgerTable() {
     if (totalFiltered > ledgerDisplayLimit) {
       loadMoreContainer.style.display = 'block';
       const remainingCount = totalFiltered - ledgerDisplayLimit;
-      document.getElementById('btn-ledger-load-more').innerText = `➕ ดูรายการเพิ่มอีก 30 รายการ (เหลืออีก ${remainingCount})`;
+      document.getElementById('btn-ledger-load-more').innerText = `ดูเพิ่มอีก ${Math.min(30, remainingCount)} รายการ (เหลือ ${remainingCount})`;
     } else {
       loadMoreContainer.style.display = 'none';
     }
   }
 
-  // Inline Status Click Toggle (Supports both Desktop labels and Mobile tactile buttons)
-  document.querySelectorAll('.table-checkbox-label, .mobile-status-btn').forEach(label => {
-    label.addEventListener('click', (e) => {
-      sounds.playClick();
-      const id = e.currentTarget.dataset.id;
-      const tx = ledgerState.transactions.find(t => t.id === id);
-      if (tx) {
-        tx.isTransferred = !tx.isTransferred;
-        saveToStorage();
-        renderLedgerTable();
-        renderDashboard();
-        showToast(tx.isTransferred ? "อัปเดตสถานะ: โอนแล้ว!" : "อัปเดตสถานะ: ยังไม่โอน!");
-      }
-    });
-  });
+}
 
-  // Delete Transaction Click
-  document.querySelectorAll('.btn-delete-bet').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      sounds.playDeleteSwoosh();
-      const id = e.currentTarget.dataset.id;
-      ledgerState.transactions = ledgerState.transactions.filter(t => t.id !== id);
+// Totals of whatever the filters currently show, plus "settle all of these"
+function renderLedgerTotals(filtered, isFiltered) {
+  const box = document.getElementById('ledger-totals');
+  const pending = splitPending(filtered);
+  const net = filtered.reduce((sum, t) => sum + t.net, 0);
+  box.style.display = filtered.length ? 'flex' : 'none';
+  document.getElementById('ledger-totals-net').innerHTML =
+    `${filtered.length} รายการ · สุทธิ <b class="${net >= 0 ? 'text-profit' : 'text-loss'}">${signedNum(net)}</b>`;
+  document.getElementById('ledger-totals-pending').textContent = pending.count ? `ค้างโอน ${pendingText(pending)}` : 'โอนครบแล้ว';
+  const settleBtn = document.getElementById('btn-settle-filtered');
+  settleBtn.style.display = pending.count ? 'inline-flex' : 'none';
+  settleBtn.textContent = `✓ ติ๊กโอนแล้วทั้งหมด (${pending.count})`;
+  settleBtn.dataset.ids = JSON.stringify(filtered.filter(t => !t.isTransferred).map(t => t.id));
+  document.getElementById('btn-clear-filters').style.display = isFiltered ? 'inline-flex' : 'none';
+}
+
+// --- Ledger actions: each one can be undone from the toast ---
+function setTransferred(ids, value) {
+  const changed = ledgerState.transactions.filter(t => ids.includes(t.id) && t.isTransferred !== value);
+  if (!changed.length) return;
+  const changedIds = changed.map(t => t.id);
+  changed.forEach(t => { t.isTransferred = value; });
+  saveToStorage();
+  refreshAll();
+  const label = value ? 'โอนแล้ว' : 'ยังไม่โอน';
+  showToast(changedIds.length > 1 ? `เปลี่ยนเป็น${label} ${changedIds.length} รายการ` : `เปลี่ยนเป็น${label}แล้ว`, {
+    label: 'เลิกทำ',
+    run: () => {
+      ledgerState.transactions.forEach(t => { if (changedIds.includes(t.id)) t.isTransferred = !value; });
       saveToStorage();
-      renderLedgerTable();
-      renderDashboard();
-      showToast("ลบรายการบัญชีเล่นมวยสำเร็จ!");
-    });
+      refreshAll();
+    }
+  });
+}
+
+function deleteTransaction(id) {
+  const index = ledgerState.transactions.findIndex(t => t.id === id);
+  if (index < 0) return;
+  const [removed] = ledgerState.transactions.splice(index, 1);
+  saveToStorage();
+  refreshAll();
+  showToast(`ลบรายการ ${signedNum(removed.net)} แล้ว`, {
+    label: 'เลิกทำ',
+    run: () => {
+      ledgerState.transactions.splice(Math.min(index, ledgerState.transactions.length), 0, removed);
+      saveToStorage();
+      refreshAll();
+    }
   });
 }
 
@@ -775,58 +883,36 @@ function renderChannels() {
   const fragment = document.createDocumentFragment();
 
   ledgerState.channels.forEach(ch => {
-    // Calculate stats for this specific channel
-    let totalGross = 0;
-    let totalComm = 0;
-    let totalNet = 0;
-    let pendingTransfers = 0;
-
-    ledgerState.transactions.forEach(t => {
-      if (t.channelId === ch.id) {
-        totalGross += t.gross;
-        totalNet += t.net;
-        totalComm += t.gross > 0 ? t.gross * (t.commPct / 100) : 0;
-        
-        if (!t.isTransferred) {
-          pendingTransfers += t.net;
-        }
-      }
-    });
+    const own = ledgerState.transactions.filter(t => t.channelId === ch.id);
+    const totalNet = own.reduce((sum, t) => sum + t.net, 0);
+    const totalComm = own.reduce((sum, t) => sum + getTxCommission(t), 0);
+    const pending = splitPending(own);
+    const rates = [...new Set([0, 1, 2, 3, 5, 7, 10, 15, 20, ch.defaultComm])].sort((a, b) => a - b);
 
     const card = document.createElement('div');
     card.className = 'channel-card';
     card.innerHTML = `
       <div class="channel-card-header">
         <div class="channel-num-badge">${ch.id}</div>
-        <div class="channel-card-name" contenteditable="true" data-id="${ch.id}" title="คลิกเพื่อแก้ไขชื่อสายมวย">${ch.name}</div>
+        <div class="channel-card-name" contenteditable="true" data-id="${ch.id}" title="แตะเพื่อแก้ไขชื่อช่องทาง">${escapeHtml(ch.name)}</div>
         <span style="font-size:0.75rem;">✏️</span>
       </div>
+      <div class="channel-net ${totalNet > 0 ? 'text-profit' : totalNet < 0 ? 'text-loss' : ''}">${signedNum(totalNet)}</div>
       <div class="channel-stats-row">
-        <span>ยอดได้เสียสุทธิ:</span>
-        <span style="color:${totalNet >= 0 ? 'var(--profit-color)' : 'var(--loss-color)'}">${totalNet >= 0 ? '+' : ''}${totalNet.toLocaleString()}</span>
+        <span>${own.length} รายการ</span>
+        <span>คอม ${formatNum(totalComm)}</span>
       </div>
-      <div class="channel-stats-row">
-        <span>โดนหักคอมสะสม:</span>
-        <span style="color:var(--loss-color)">-${totalComm.toLocaleString()}</span>
-      </div>
-      <div class="channel-stats-row" style="border-top:1px dashed var(--border-color); margin-top:6px; padding-top:6px;">
-        <span>ค้างโอนสะสม:</span>
-        <span style="color:${pendingTransfers > 0 ? 'var(--pending-color)' : pendingTransfers < 0 ? 'var(--loss-color)' : 'var(--muted)'}">${pendingTransfers.toLocaleString()}</span>
-      </div>
-      <div class="channel-stats-row" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border-color);">
-        <span>ค่าคอมปกติ:</span>
-        <select class="select-channel-comm" data-id="${ch.id}" style="background:#f1f5f9; border:1px solid var(--border-color); border-radius:4px; padding:2px 6px; font-family:var(--font-th); font-size:0.75rem; color:var(--primary); cursor:pointer; outline:none;">
-          <option value="0" ${ch.defaultComm === 0 ? 'selected' : ''}>0%</option>
-          <option value="1" ${ch.defaultComm === 1 ? 'selected' : ''}>1%</option>
-          <option value="2" ${ch.defaultComm === 2 ? 'selected' : ''}>2%</option>
-          <option value="3" ${ch.defaultComm === 3 ? 'selected' : ''}>3%</option>
-          <option value="5" ${ch.defaultComm === 5 ? 'selected' : ''}>5%</option>
-          <option value="7" ${ch.defaultComm === 7 ? 'selected' : ''}>7%</option>
-          <option value="10" ${ch.defaultComm === 10 ? 'selected' : ''}>10%</option>
-          <option value="15" ${ch.defaultComm === 15 ? 'selected' : ''}>15%</option>
-          <option value="20" ${ch.defaultComm === 20 ? 'selected' : ''}>20%</option>
+      <button type="button" class="channel-pending ${pending.count ? '' : 'clear'}" data-id="${ch.id}" ${pending.count ? '' : 'disabled'}>
+        ${pending.count
+          ? `${pending.receivable > 0 ? `<span>รอรับ <b>${formatNum(pending.receivable)}</b></span>` : ''}${pending.payable > 0 ? `<span>ต้องจ่าย <b>${formatNum(pending.payable)}</b></span>` : ''}<span class="channel-pending-more">ดู ${pending.count} รายการค้าง ›</span>`
+          : '<span>ไม่มียอดค้าง</span>'}
+      </button>
+      <label class="channel-stats-row channel-comm-row">
+        <span>ค่าคอมปกติ</span>
+        <select class="select-channel-comm" data-id="${ch.id}">
+          ${rates.map(r => `<option value="${r}" ${r === ch.defaultComm ? 'selected' : ''}>${formatNum(r)}%</option>`).join('')}
         </select>
-      </div>
+      </label>
     `;
     fragment.appendChild(card);
   });
@@ -837,15 +923,17 @@ function renderChannels() {
   document.querySelectorAll('.channel-card-name').forEach(el => {
     el.addEventListener('blur', (e) => {
       const id = parseInt(e.target.dataset.id);
-      const newName = e.target.innerText.trim();
-      
+      const newName = e.target.textContent.trim();
       const ch = ledgerState.channels.find(c => c.id === id);
-      if (ch && newName) {
-        ch.name = newName;
-        saveToStorage();
-        updateChannelDropdown(); // Keep select updated
-        showToast(`บันทึกชื่อช่องทางที่ ${id} ใหม่แล้ว!`);
+      if (!ch) return;
+      if (!newName || newName === ch.name) {
+        e.target.textContent = ch.name;
+        return;
       }
+      ch.name = newName;
+      saveToStorage();
+      updateChannelDropdown(); // Keep selects updated
+      showToast(`เปลี่ยนชื่อช่องทาง ${id} แล้ว`);
     });
 
     // Handle enter key to blur
@@ -868,7 +956,7 @@ function renderChannels() {
       if (ch) {
         ch.defaultComm = newComm;
         saveToStorage();
-        showToast(`บันทึกค่าคอมเริ่มต้นสาย ${ch.name} เป็น ${newComm}% แล้ว!`);
+        showToast(`ค่าคอมปกติของ ${ch.name} เป็น ${newComm}% แล้ว`);
       }
     });
   });
@@ -876,30 +964,21 @@ function renderChannels() {
 
 // E. Update dropdown menus with custom channel names
 function updateChannelDropdown() {
-  const formsSelect = document.getElementById('bet-channel');
-  const savedVal = formsSelect.value;
-  formsSelect.innerHTML = '<option value="" disabled selected>-- เลือกช่องทาง --</option>';
-
-  const filterSelect = document.getElementById('filter-ledger-channel');
-  const savedFilterVal = filterSelect.value;
-  filterSelect.innerHTML = '<option value="all">กรอง: ทุกช่องทาง</option>';
-
-  ledgerState.channels.forEach(ch => {
-    // Form Select options
-    const opt = document.createElement('option');
-    opt.value = ch.id;
-    opt.innerText = `${ch.id}. ${ch.name}`;
-    formsSelect.appendChild(opt);
-
-    // Filter select options
-    const filterOpt = document.createElement('option');
-    filterOpt.value = ch.id;
-    filterOpt.innerText = `${ch.id}. ${ch.name}`;
-    filterSelect.appendChild(filterOpt);
-  });
-
-  if (savedVal) formsSelect.value = savedVal;
-  if (savedFilterVal) filterSelect.value = savedFilterVal;
+  const fill = (selectId, first) => {
+    const select = document.getElementById(selectId);
+    const saved = select.value;
+    select.innerHTML = first;
+    ledgerState.channels.forEach(ch => {
+      const opt = document.createElement('option');
+      opt.value = ch.id;
+      opt.textContent = `${ch.id}. ${ch.name}`;
+      select.appendChild(opt);
+    });
+    if (saved) select.value = saved;
+  };
+  fill('bet-channel', '<option value="" disabled selected>เลือกช่องทาง</option>');
+  fill('edit-channel', '');
+  fill('filter-ledger-channel', '<option value="all">ทุกช่องทาง</option>');
 }
 
 // Combine all channels per calendar day before counting positive/negative days.
@@ -949,8 +1028,6 @@ function renderPeriodSummaries() {
         grossLoss: 0,
         comm: 0,
         net: 0,
-        pending: 0,
-        settled: 0,
         entriesCount: 0,
         outcomes: []
       };
@@ -964,11 +1041,6 @@ function renderPeriodSummaries() {
     if (t.gross > 0) groups[key].grossProfit += t.gross;
     else groups[key].grossLoss += t.gross;
 
-    if (t.isTransferred) {
-      groups[key].settled += t.net;
-    } else {
-      groups[key].pending += t.net;
-    }
   });
 
   // All keys (daily "YYYY-MM-DD", weekly "YYYY-MM-DD" of Monday, monthly "YYYY-MM")
@@ -989,7 +1061,7 @@ function renderPeriodSummaries() {
     card.className = 'summary-period-card';
 
     const netClass = g.net >= 0 ? 'text-profit' : 'text-loss';
-    const netText = g.net >= 0 ? `+${g.net.toLocaleString()}` : g.net.toLocaleString();
+    const netText = signedNum(g.net);
 
     // Flow composition: how the gross activity splits into ได้ / เสีย / ค่าคอม
     const lossAbs = Math.abs(g.grossLoss);
@@ -998,11 +1070,10 @@ function renderPeriodSummaries() {
     const pctLoss = flowTotal > 0 ? (lossAbs / flowTotal) * 100 : 0;
     const pctComm = flowTotal > 0 ? (g.comm / flowTotal) * 100 : 0;
 
-    // Settlement progress: how much of the net has already been transferred
-    const settledAbs = Math.abs(g.settled);
-    const pendingAbs = Math.abs(g.pending);
-    const settleTotal = settledAbs + pendingAbs;
-    const pctSettled = settleTotal > 0 ? (settledAbs / settleTotal) * 100 : 0;
+    // Settlement progress by number of entries; money in and money out stay separate
+    const pending = splitPending(g.outcomes);
+    const doneCount = g.entriesCount - pending.count;
+    const pctSettled = (doneCount / g.entriesCount) * 100;
 
     const win = periodWinStats(g.outcomes);
     const rateLabel = win.rate === null ? '—' : `${win.rate.toLocaleString('th-TH', {maximumFractionDigits: 1})}%`;
@@ -1037,16 +1108,16 @@ function renderPeriodSummaries() {
           <div class="summary-flow-seg comm" style="width:${pctComm}%"></div>
         </div>
         <div class="summary-flow-legend">
-          <span class="legend-item"><i class="dot profit"></i>ได้ ${g.grossProfit.toLocaleString()}</span>
-          <span class="legend-item"><i class="dot loss"></i>เสีย ${lossAbs.toLocaleString()}</span>
-          <span class="legend-item"><i class="dot comm"></i>ค่าคอม ${g.comm.toLocaleString()}</span>
+          <span class="legend-item"><i class="dot profit"></i>ได้ ${formatNum(g.grossProfit)}</span>
+          <span class="legend-item"><i class="dot loss"></i>เสีย ${formatNum(lossAbs)}</span>
+          <span class="legend-item"><i class="dot comm"></i>ค่าคอม ${formatNum(g.comm)}</span>
         </div>
       </div>
 
       <div class="summary-settle-block">
         <div class="summary-settle-labels">
-          <span style="color:var(--transferred-color)">โอนแล้ว ${settledAbs.toLocaleString()}</span>
-          <span style="color:var(--pending-color)">ค้างโอน ${pendingAbs.toLocaleString()}</span>
+          <span class="settle-done">โอนแล้ว ${doneCount}/${g.entriesCount}</span>
+          <span class="settle-pending">${pending.count ? pendingText(pending) : 'ครบแล้ว'}</span>
         </div>
         <div class="summary-settle-track">
           <div class="summary-settle-fill" style="width:${pctSettled}%"></div>
@@ -1067,48 +1138,131 @@ function updateSoundButtonsUI(isSound) {
   if (soundBtn) {
     if (isSound) {
       soundBtn.classList.add('active');
-      soundBtn.innerHTML = '<span>🔔 เสียงสังเคราะห์: เปิด</span>';
+      soundBtn.innerHTML = '<span>🔊 เสียงกด: เปิด</span>';
     } else {
       soundBtn.classList.remove('active');
-      soundBtn.innerHTML = '<span>🔕 ปิดเสียงเงียบ</span>';
+      soundBtn.innerHTML = '<span>🔇 เสียงกด: ปิด</span>';
     }
   }
   
   if (soundBtnMobile) {
     if (isSound) {
       soundBtnMobile.classList.remove('muted');
-      soundBtnMobile.innerHTML = '🔔';
+      soundBtnMobile.innerHTML = '🔊';
     } else {
       soundBtnMobile.classList.add('muted');
-      soundBtnMobile.innerHTML = '🔕';
+      soundBtnMobile.innerHTML = '🔇';
     }
   }
+}
+
+// --- Entry form controller: the add form ("bet") and the edit sheet ("edit") share it ---
+function setupEntryForm(prefix) {
+  const el = name => document.getElementById(`${prefix}-${name}`);
+  let result = 'win';
+
+  function setResult(value) {
+    result = value;
+    el('result').querySelectorAll('.result-btn').forEach(b => {
+      const on = b.dataset.result === value;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    el('comm-fields').style.display = value === 'win' ? '' : 'none'; // losses carry no commission
+    updatePreview();
+  }
+
+  // Returns the entry's fields, or { error } naming what to fix.
+  function read() {
+    const typed = parseAmount(el('amount').value);
+    const channelId = parseInt(el('channel').value, 10);
+    const commType = el('comm-type').value;
+    const commVal = parseAmount(el('comm-val').value);
+    if (!el('date').value) return { error: 'กรุณาเลือกวันที่' };
+    if (!Number.isInteger(channelId)) return { error: 'กรุณาเลือกช่องทาง' };
+    if (!Number.isFinite(typed)) return { error: 'กรุณากรอกจำนวนเงินเป็นตัวเลข' };
+    if (result === 'win' && (!Number.isFinite(commVal) || commVal < 0 || (commType === 'pct' && commVal > 100))) {
+      return { error: 'กรุณากรอกค่าคอมให้ถูกต้อง' };
+    }
+    const amount = Math.abs(typed);
+    const gross = result === 'lose' && amount > 0 ? -amount : amount;
+    const safeComm = Number.isFinite(commVal) && commVal >= 0 ? commVal : 0;
+    return {
+      date: el('date').value,
+      channelId,
+      gross,
+      commType,
+      commVal: safeComm,
+      net: Math.round((gross - calcCommission(gross, commType, safeComm)) * 100) / 100,
+      isTransferred: el('is-transferred').checked
+    };
+  }
+
+  function updatePreview() {
+    // Typing "-3000" still works: it simply means a loss
+    if (result === 'win' && /^\s*[-−–]/.test(el('amount').value)) return setResult('lose');
+    const amount = Math.abs(parseAmount(el('amount').value));
+    const box = el('preview');
+    if (!Number.isFinite(amount) || amount === 0) { box.textContent = ''; return; }
+    if (result === 'lose') {
+      box.innerHTML = `สุทธิ <b class="text-loss">${signedNum(-amount)}</b> ต้องจ่าย`;
+      return;
+    }
+    const commission = calcCommission(amount, el('comm-type').value, parseAmount(el('comm-val').value) || 0);
+    box.innerHTML = `สุทธิ <b class="text-profit">${signedNum(amount - commission)}</b> ${commission > 0 ? `หักคอม ${formatNum(commission)}` : 'ไม่หักคอม'}`;
+  }
+
+  function setTransferredBox(value) {
+    el('is-transferred').checked = value;
+    el('status-toggle').classList.toggle('done', value);
+    el('status-text').textContent = value ? 'โอนแล้ว' : 'ติ๊กตรงนี้ถ้าโอนแล้ว';
+  }
+
+  function fill(tx) {
+    el('date').value = tx.date;
+    el('channel').value = String(tx.channelId);
+    el('amount').value = String(Math.abs(tx.gross));
+    el('comm-type').value = tx.commType || 'pct';
+    el('comm-val').value = String(tx.commVal);
+    setTransferredBox(tx.isTransferred);
+    setResult(tx.gross < 0 ? 'lose' : 'win');
+  }
+
+  el('result').addEventListener('click', e => {
+    const btn = e.target.closest('.result-btn');
+    if (btn) { sounds.playClick(); el('amount').value = el('amount').value.replace(/^\s*[-−–]/, ''); setResult(btn.dataset.result); }
+  });
+  for (const name of ['amount', 'comm-val']) el(name).addEventListener('input', updatePreview);
+  el('comm-type').addEventListener('change', updatePreview);
+  el('is-transferred').addEventListener('change', e => { sounds.playClick(); setTransferredBox(e.target.checked); });
+
+  return { el, read, fill, setResult, setTransferredBox, updatePreview };
 }
 
 // --- 6. Event Listeners & Hooks Binding ---
 window.addEventListener('load', () => {
   // Load state
-  loadFromStorage();
+  if (!loadFromStorage()) {
+    alert('⚠️ อ่านข้อมูลที่บันทึกไว้ไม่ได้\nระบบเก็บสำเนาข้อมูลเดิมไว้ในเครื่องแล้ว ยังไม่ได้ลบทิ้ง\nถ้ามีไฟล์สำรอง ให้ไปที่แท็บ 13 ช่องทาง แล้วกดนำเข้าข้อมูล');
+  }
+  // Ask the browser not to clear this app's data when storage runs low
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   
-  // Set default Date to today
-  document.getElementById('bet-date').value = localDateString();
-
-  // Render initial panels
+  const addForm = setupEntryForm('bet');
+  const editForm = setupEntryForm('edit');
+  addForm.el('date').value = localDateString();
+  addForm.setResult('win');
   updateChannelDropdown();
 
-  // Auto-populate commission rate when selecting channel in transaction form
-  document.getElementById('bet-channel').addEventListener('change', (e) => {
-    const chId = parseInt(e.target.value);
-    const ch = ledgerState.channels.find(c => c.id === chId);
-    if (ch) {
-      document.getElementById('bet-comm-type').value = 'pct';
-      document.getElementById('bet-comm-val').value = ch.defaultComm;
-    }
+  // A new entry starts from its channel's usual commission
+  addForm.el('channel').addEventListener('change', (e) => {
+    const ch = ledgerState.channels.find(c => c.id === parseInt(e.target.value, 10));
+    if (!ch) return;
+    addForm.el('comm-type').value = 'pct';
+    addForm.el('comm-val').value = ch.defaultComm;
+    addForm.updatePreview();
   });
-  renderDashboard();
-  renderLedgerTable();
-  renderChannels();
-  renderPeriodSummaries();
+  refreshAll();
 
   // --- Overdue alert wiring ---
   const alertBtn = document.getElementById('btn-alerts');
@@ -1128,14 +1282,7 @@ window.addEventListener('load', () => {
     const doneBtn = e.target.closest('.alert-row-done');
     if (!doneBtn) return;
     sounds.playClick();
-    const tx = ledgerState.transactions.find(t => t.id === doneBtn.dataset.id);
-    if (!tx) return;
-    tx.isTransferred = true;
-    saveToStorage();
-    renderLedgerTable();
-    renderDashboard();
-    renderPeriodSummaries();
-    showToast("อัปเดตสถานะ: โอนแล้ว!");
+    setTransferred([doneBtn.dataset.id], true);
   });
 
   // Notification permission must be requested from a tap (required by iOS)
@@ -1161,36 +1308,111 @@ window.addEventListener('load', () => {
   if (location.search.includes('alerts=1')) openAlertPanel();
 
   // Tab switching links click
+  let openDay = localDateString();
+  function showTab(name) {
+    const item = document.querySelector(`.nav-menu-item[data-tab="${name}"]`);
+    document.querySelectorAll('.nav-menu-item').forEach(i => i.classList.toggle('active', i === item));
+    document.querySelectorAll('.panel-section').forEach(p => p.classList.toggle('active', p.id === `tab-${name}`));
+    document.querySelector('.content-wrapper').scrollTop = 0;
+    ledgerDisplayLimit = 30; // Reset ledger display limit when switching tabs
+    document.getElementById('current-page-title').textContent = {
+      dashboard: 'ภาพรวมบัญชี',
+      ledger: 'รายการบัญชีมวย',
+      channels: '13 ช่องทางเดินเงิน',
+      summaries: 'สรุปผลตามช่วงเวลา'
+    }[name];
+    refreshAll();
+  }
   document.querySelectorAll('.nav-menu-item').forEach(item => {
-    item.addEventListener('click', () => {
+    item.addEventListener('click', () => { sounds.playClick(); showTab(item.dataset.tab); });
+  });
+
+  // An app left open overnight must not keep recording under yesterday's date
+  document.addEventListener('visibilitychange', () => {
+    const today = localDateString();
+    if (document.visibilityState !== 'visible' || today === openDay) return;
+    if (addForm.el('date').value === openDay) addForm.el('date').value = today;
+    openDay = today;
+    refreshAll();
+  });
+
+  // --- Ledger rows, channel cards ---
+  document.getElementById('tab-ledger').addEventListener('click', (e) => {
+    const target = e.target.closest('.status-toggle, .btn-edit-bet, .btn-delete-bet');
+    if (!target) return;
+    const tx = ledgerState.transactions.find(t => t.id === target.dataset.id);
+    if (!tx) return;
+    if (target.classList.contains('status-toggle')) {
       sounds.playClick();
-      
-      // Update sidebar highlight
-      document.querySelectorAll('.nav-menu-item').forEach(i => i.classList.remove('active'));
-      item.classList.add('active');
-      
-      // Show tab content
-      const tabName = item.dataset.tab;
-      document.querySelectorAll('.panel-section').forEach(p => p.classList.remove('active'));
-      document.getElementById(`tab-${tabName}`).classList.add('active');
+      setTransferred([tx.id], !tx.isTransferred);
+    } else if (target.classList.contains('btn-delete-bet')) {
+      sounds.playDeleteSwoosh();
+      deleteTransaction(tx.id);
+    } else {
+      sounds.playClick();
+      openEditSheet(tx);
+    }
+  });
 
-      // Reset ledger display limit when switching tabs
-      ledgerDisplayLimit = 30;
+  document.getElementById('btn-settle-filtered').addEventListener('click', (e) => {
+    const ids = JSON.parse(e.currentTarget.dataset.ids || '[]');
+    const pending = splitPending(ledgerState.transactions.filter(t => ids.includes(t.id)));
+    if (!confirm(`เปลี่ยน ${ids.length} รายการนี้เป็นโอนแล้ว?\n${pendingText(pending)} บาท`)) return;
+    sounds.playSaveChime();
+    setTransferred(ids, true);
+  });
 
-      // Update Page titles
-      const tabTitles = {
-        dashboard: 'แดชบอร์ดสรุปรายรับ-รายจ่ายมวย',
-        ledger: 'บันทึกรายการบัญชีการเงินมวย',
-        channels: 'ข้อมูลสรุปแยกรายค่ายมวย (13 สาย)',
-        summaries: 'สรุปงบการเงินรายคาบ'
-      };
-      document.getElementById('current-page-title').innerText = tabTitles[tabName] || 'สมุดบัญชีมวย';
+  document.getElementById('channels-cards-container').addEventListener('click', (e) => {
+    const btn = e.target.closest('.channel-pending');
+    if (!btn || btn.disabled) return;
+    sounds.playClick();
+    document.getElementById('filter-ledger-channel').value = btn.dataset.id;
+    document.getElementById('filter-ledger-status').value = 'pending';
+    document.getElementById('filter-ledger-date').value = '';
+    showTab('ledger');
+  });
 
-      // Refresh data
-      if (tabName === 'dashboard') renderDashboard();
-      else if (tabName === 'ledger') renderLedgerTable();
-      else if (tabName === 'channels') renderChannels();
-      else if (tabName === 'summaries') renderPeriodSummaries();
+  // --- Edit sheet ---
+  const editOverlay = document.getElementById('edit-overlay');
+  let editingId = null;
+  function openEditSheet(tx) {
+    editingId = tx.id;
+    editForm.fill(tx);
+    document.getElementById('toast-banner').classList.remove('show'); // it would cover the sheet
+    editOverlay.style.display = 'flex';
+  }
+  function closeEditSheet() {
+    editingId = null;
+    editOverlay.style.display = 'none';
+  }
+  document.getElementById('btn-edit-close').addEventListener('click', closeEditSheet);
+  editOverlay.addEventListener('click', (e) => { if (e.target === editOverlay) closeEditSheet(); });
+  document.getElementById('btn-edit-delete').addEventListener('click', () => {
+    const id = editingId;
+    closeEditSheet();
+    sounds.playDeleteSwoosh();
+    deleteTransaction(id);
+  });
+  document.getElementById('form-edit-bet').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const index = ledgerState.transactions.findIndex(t => t.id === editingId);
+    const fields = editForm.read();
+    if (fields.error) return alert(fields.error);
+    if (index < 0) return closeEditSheet();
+    const before = ledgerState.transactions[index];
+    ledgerState.transactions[index] = { id: before.id, ...fields };
+    saveToStorage();
+    refreshAll();
+    closeEditSheet();
+    sounds.playSaveChime();
+    showToast('แก้ไขรายการแล้ว', {
+      label: 'เลิกทำ',
+      run: () => {
+        const at = ledgerState.transactions.findIndex(t => t.id === before.id);
+        if (at >= 0) ledgerState.transactions[at] = before;
+        saveToStorage();
+        refreshAll();
+      }
     });
   });
 
@@ -1219,94 +1441,27 @@ window.addEventListener('load', () => {
   // Add Bet Entry submit
   document.getElementById('form-add-bet').addEventListener('submit', (e) => {
     e.preventDefault();
-    sounds.playSaveChime();
+    const fields = addForm.read();
+    if (fields.error) return alert(fields.error);
 
-    const date = document.getElementById('bet-date').value;
-    const channelId = parseInt(document.getElementById('bet-channel').value);
-    const gross = parseFloat(document.getElementById('bet-amount').value);
-    const commType = document.getElementById('bet-comm-type').value;
-    const commVal = parseFloat(document.getElementById('bet-comm-val').value);
-    const isTransferred = document.getElementById('bet-is-transferred').checked;
+    const twin = ledgerState.transactions.some(t =>
+      t.date === fields.date && t.channelId === fields.channelId && t.gross === fields.gross);
+    if (twin && !confirm(`วันที่และช่องทางนี้มียอด ${signedNum(fields.gross)} อยู่แล้ว\nบันทึกซ้ำอีกรายการไหม?`)) return;
 
-    if (isNaN(channelId)) {
-      alert("กรุณาเลือกช่องทางการเงิน!");
-      return;
-    }
-
-    if (!Number.isFinite(gross)) {
-      alert("กรุณาระบุจำนวนเงินยอดได้/เสีย!");
-      return;
-    }
-
-    if (!Number.isFinite(commVal) || commVal < 0 || (commType === 'pct' && commVal > 100)) {
-      alert("กรุณาระบุค่าคอมมิชชั่นที่ถูกต้อง!");
-      return;
-    }
-
-    // Commission only applies on POSITIVE gross earnings
-    let commission = 0;
-    if (gross > 0) {
-      if (commType === 'flat') {
-        commission = Math.min(commVal, gross);
-      } else {
-        commission = gross * (commVal / 100);
-      }
-    }
-    const net = gross - commission;
-
-    ledgerState.transactions.push({
-      id: 't-' + Date.now(),
-      date,
-      channelId,
-      gross,
-      commType,
-      commVal,
-      net,
-      isTransferred
-    });
-
+    let stamp = Date.now();
+    while (ledgerState.transactions.some(t => t.id === 't-' + stamp)) stamp++;
+    const id = 't-' + stamp;
+    ledgerState.transactions.push({ id, ...fields });
     saveToStorage();
-    renderDashboard();
-    renderLedgerTable();
-    showToast("บันทึกรายการรายรับ-รายจ่ายมวยสำเร็จ!");
+    refreshAll();
+    sounds.playSaveChime();
+    showToast(`บันทึก ${signedNum(fields.net)} แล้ว`, { label: 'เลิกทำ', run: () => deleteTransaction(id) });
 
-    // Reset Form (keep date and commission type/val as defaults)
-    document.getElementById('bet-amount').value = '';
-    document.getElementById('bet-is-transferred').checked = false;
-    document.getElementById('status-toggle-text').innerText = '🔴 ยังไม่โอน (Pending Transfer)';
-    document.getElementById('bet-status-toggle').style.borderColor = 'var(--border-color)';
-    document.getElementById('bet-status-toggle').style.background = '#f8fafc';
+    // Ready for the next entry (date, channel and commission stay)
+    addForm.el('amount').value = '';
+    addForm.setTransferredBox(false);
+    addForm.updatePreview();
   });
-
-  // Transaction form status toggle style synchronization
-  const statusToggle = document.getElementById('bet-status-toggle');
-  const statusCheckbox = document.getElementById('bet-is-transferred');
-  
-  // Make the wrapper wrapper clickable
-  statusToggle.addEventListener('click', (e) => {
-    if (e.target !== statusCheckbox) {
-      sounds.playClick();
-      statusCheckbox.checked = !statusCheckbox.checked;
-    }
-    updateStatusToggleVisuals();
-  });
-
-  statusCheckbox.addEventListener('change', () => {
-    updateStatusToggleVisuals();
-  });
-
-  function updateStatusToggleVisuals() {
-    const labelText = document.getElementById('status-toggle-text');
-    if (statusCheckbox.checked) {
-      labelText.innerText = '🟢 โอนเคลียร์เรียบร้อย (Settled)';
-      statusToggle.style.borderColor = 'var(--transferred-color)';
-      statusToggle.style.backgroundColor = '#ecfdf5';
-    } else {
-      labelText.innerText = '🔴 ยังไม่โอน (Pending Transfer)';
-      statusToggle.style.borderColor = 'var(--border-color)';
-      statusToggle.style.backgroundColor = '#f8fafc';
-    }
-  }
 
   // Summary ranges filters
   document.querySelectorAll('.summary-filter-btn').forEach(btn => {
@@ -1328,6 +1483,13 @@ window.addEventListener('load', () => {
   document.getElementById('filter-ledger-channel').addEventListener('change', handleFilterChange);
   document.getElementById('filter-ledger-status').addEventListener('change', handleFilterChange);
   document.getElementById('filter-ledger-date').addEventListener('change', handleFilterChange);
+  document.getElementById('btn-clear-filters').addEventListener('click', () => {
+    sounds.playClick();
+    document.getElementById('filter-ledger-channel').value = 'all';
+    document.getElementById('filter-ledger-status').value = 'all';
+    document.getElementById('filter-ledger-date').value = '';
+    handleFilterChange();
+  });
 
   // Load More pagination button click
   const loadMoreBtn = document.getElementById('btn-ledger-load-more');
@@ -1371,9 +1533,27 @@ window.addEventListener('load', () => {
     }
   });
 
+  // Bring back the ledger as it was before the last import / clear
+  function restoreAndRefresh() {
+    const copy = restorePreviousCopy();
+    if (!copy) return;
+    refreshAll();
+    updateChannelDropdown();
+    showToast(`กู้คืนแล้ว ${copy.transactions.length} รายการ`);
+  }
+  document.getElementById('btn-restore-previous').addEventListener('click', () => {
+    const copy = readPreviousCopy();
+    if (!copy) return;
+    const when = new Date(copy.at).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    if (!confirm(`กู้คืนข้อมูลชุด ${when} (${copy.transactions.length} รายการ)\nแทนข้อมูลตอนนี้ (${ledgerState.transactions.length} รายการ)?\n\nข้อมูลตอนนี้จะถูกเก็บเป็นสำเนาแทน กดกู้คืนอีกครั้งเพื่อสลับกลับได้`)) return;
+    sounds.playSaveChime();
+    restoreAndRefresh();
+  });
+
   // Clear all data (Reset names + delete all transactions)
   document.getElementById('btn-clear-all-data').addEventListener('click', () => {
-    if (confirm("⚠️ คุณต้องการล้างรายการยอดได้เสียและรีเซ็ตชื่อช่องทางทั้งหมดใช่หรือไม่? (การกระทำนี้ไม่สามารถย้อนกลับได้)")) {
+    if (confirm("⚠️ คุณต้องการล้างรายการยอดได้เสียและรีเซ็ตชื่อช่องทางทั้งหมดใช่หรือไม่?\n(ระบบเก็บสำเนาชุดล่าสุดไว้ให้กดกู้คืนได้ 1 ชุด)")) {
+      if (!keepPreviousCopy('ก่อนล้างข้อมูล') && !confirm('เก็บสำเนาไว้ไม่สำเร็จ ถ้าล้างตอนนี้จะกู้คืนไม่ได้ ยังจะล้างต่อไหม?')) return;
       sounds.playDeleteSwoosh();
       
       // Clear transactions
@@ -1387,14 +1567,9 @@ window.addEventListener('load', () => {
 
       saveToStorage();
       
-      // Update UI panels
-      renderDashboard();
-      renderLedgerTable();
-      renderChannels();
-      renderPeriodSummaries();
+      refreshAll();
       updateChannelDropdown();
-      
-      showToast("ล้างข้อมูลทั้งหมดในบัญชีเรียบร้อย!");
+      showToast('ล้างข้อมูลแล้ว', { label: 'กู้คืน', run: restoreAndRefresh });
     }
   });
 
@@ -1475,7 +1650,7 @@ window.addEventListener('load', () => {
     document.body.appendChild(textarea);
     textarea.focus();
     textarea.select();
-    textarea.setSelectionRange(0, 99999);
+    textarea.setSelectionRange(0, text.length);
     let success = false;
     try {
       success = document.execCommand('copy');
@@ -1497,8 +1672,8 @@ window.addEventListener('load', () => {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      showToast("ดาวน์โหลดไฟล์สำเร็จ!");
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      markBackedUp();
     } catch (e) {
       alert("ไม่สามารถสร้างไฟล์ดาวน์โหลดได้ กรุณาใช้วิธีคัดลอกรหัสสำรองแทน");
     }
@@ -1507,7 +1682,7 @@ window.addEventListener('load', () => {
   function showBackupModal(backupStr) {
     openModal({
       title: "📤 สำรองข้อมูล (Backup)",
-      description: "ระบบตรวจพบความปลอดภัยจำกัดสิทธิ์คัดลอก (HTTP)<br>กรุณาเลือก <b>ดาวน์โหลดไฟล์</b> เพื่อบันทึกลงเครื่อง หรือคัดลอกรหัสยาวในกล่องด้านล่างนี้:",
+      description: "กด <b>ดาวน์โหลดไฟล์</b> แล้วเก็บไว้นอกเครื่องนี้ เช่น iCloud หรือส่งเข้า LINE ตัวเอง หรือจะคัดลอกรหัสในกล่องนี้ก็ได้",
       text: backupStr,
       showFileInput: false,
       primaryBtnText: "💾 ดาวน์โหลดไฟล์สำรอง (.json)",
@@ -1517,11 +1692,12 @@ window.addEventListener('load', () => {
       },
       onSecondaryClick: () => {
         if (copyTextFallback(backupStr)) {
+          markBackedUp();
           alert("📋 คัดลอกรหัสสำรองข้อมูลลงคลิปบอร์ดแล้ว! ท่านสามารถกดปิดหน้านี้และไปที่เว็บใหม่เพื่อนำเข้าได้เลย");
           closeModal();
         } else {
           modalTextarea.select();
-          modalTextarea.setSelectionRange(0, 99999);
+          modalTextarea.setSelectionRange(0, backupStr.length);
           alert("ไม่สามารถคัดลอกอัตโนมัติได้ กรุณากดแตะค้างในกล่องข้อความแล้วเลือก 'คัดลอกทั้งหมด' ด้วยตนเองครับ");
         }
       }
@@ -1537,31 +1713,19 @@ window.addEventListener('load', () => {
     try {
       const parsed = validateBackup(JSON.parse(backupStr.trim()));
       if (parsed && Array.isArray(parsed.channels) && Array.isArray(parsed.transactions)) {
-        if (confirm("⚠️ ยืนยันการนำเข้าข้อมูล? ข้อมูลเดิมในระบบจะถูกแทนที่ด้วยข้อมูลนำเข้าใหม่ทั้งหมด!")) {
+        if (confirm(`นำเข้า ${parsed.transactions.length} รายการ แทนข้อมูลตอนนี้ ${ledgerState.transactions.length} รายการ?\n(ข้อมูลตอนนี้จะเก็บเป็นสำเนาไว้ กดกู้คืนได้)`)) {
+          if (!keepPreviousCopy('ก่อนนำเข้า') && !confirm('เก็บสำเนาข้อมูลตอนนี้ไม่สำเร็จ ถ้านำเข้าจะย้อนกลับไม่ได้ ยังจะนำเข้าต่อไหม?')) return;
           sounds.playSaveChime();
           
           ledgerState.channels = parsed.channels;
-          ledgerState.transactions = parsed.transactions.map(t => {
-            if (t.commType === undefined) {
-              t.commType = 'pct';
-              t.commVal = t.commPct !== undefined ? t.commPct : 5;
-            }
-            return t;
-          });
-          if (parsed.activeTab) ledgerState.activeTab = parsed.activeTab;
-          if (parsed.summaryRange) ledgerState.summaryRange = parsed.summaryRange;
+          ledgerState.transactions = normalizeTransactions(parsed.transactions);
 
           saveToStorage();
           
-          // Refresh UI
-          renderDashboard();
-          renderLedgerTable();
-          renderChannels();
-          renderPeriodSummaries();
+          refreshAll();
           updateChannelDropdown();
-
           closeModal();
-          alert("📥 นำเข้าข้อมูลทั้งหมดสำเร็จเรียบร้อยแล้ว!");
+          showToast(`นำเข้าแล้ว ${ledgerState.transactions.length} รายการ`, { label: 'เลิกทำ', run: restoreAndRefresh });
         }
       } else {
         alert("รูปแบบข้อมูลไม่ถูกต้อง กรุณาใช้รหัสหรือไฟล์สำรองข้อมูลที่ถูกต้อง!");
@@ -1572,21 +1736,36 @@ window.addEventListener('load', () => {
     }
   }
 
-  // Backup Data Click
-  document.getElementById('btn-backup-data').addEventListener('click', () => {
+  function markBackedUp() {
+    writeSetting('LAST_BACKUP_AT', String(Date.now()));
+    renderBackupReminder();
+    showToast('สำรองข้อมูลแล้ว');
+  }
+
+  // iPhone: the share sheet saves the file to iCloud / LINE in one go. Elsewhere: download dialog.
+  async function startBackup() {
     sounds.playClick();
     const backupStr = JSON.stringify(ledgerState);
-    
-    // Attempt clipboard API first
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(backupStr).then(() => {
-        alert("📤 คัดลอกรหัสข้อมูลลงคลิปบอร์ดแล้ว!\n\nกรุณาเปิดลิงก์เว็บใหม่บน iPhone แล้วกดปุ่ม 'นำเข้าข้อมูล' จากนั้นทำการกดวางรหัสนี้ได้เลยครับ");
-      }).catch(() => {
-        showBackupModal(backupStr);
-      });
-    } else {
-      showBackupModal(backupStr);
+    const name = `boxing_ledger_backup_${localDateString()}.json`;
+    let file = null;
+    try { file = new File([backupStr], name, { type: 'application/json' }); } catch (e) { /* very old browser */ }
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        markBackedUp();
+        return;
+      } catch (e) {
+        if (e.name === 'AbortError') return; // closed the share sheet: nothing was saved
+      }
     }
+    showBackupModal(backupStr);
+  }
+  document.getElementById('btn-backup-data').addEventListener('click', startBackup);
+  document.getElementById('btn-backup-now').addEventListener('click', startBackup);
+  document.getElementById('btn-backup-later').addEventListener('click', () => {
+    sounds.playClick();
+    writeSetting('BACKUP_SNOOZE_UNTIL', String(Date.now() + 3 * DAY_MS));
+    renderBackupReminder();
   });
 
   // Import Data Click

@@ -11,6 +11,8 @@ test('local dates follow Bangkok across midnight', () => {
 });
 test('legacy backup accepted; malformed imports rejected before replacement', () => {
   vm.runInContext('seedInitialBettingData()', context);
+  assert.equal(vm.runInContext('ledgerState.transactions.length', context), 0, 'a new ledger must not contain invented money');
+  vm.runInContext("ledgerState.transactions.push({ id: 't-1', date: '2026-06-10', channelId: 1, gross: 12000, commPct: 5, net: 11400, isTransferred: true })", context);
   const backup = JSON.parse(vm.runInContext('JSON.stringify(ledgerState)', context));
   assert.equal(context.validateBackup(backup), backup);
   for (const patch of [{ gross: null }, { date: '2026-02-30' }, { commPct: 101 }, { channelId: 99 }]) {
@@ -103,12 +105,38 @@ test('overdue alert flags only untransferred entries pending 48h or more, oldest
   assert.equal(result[0].channelName, 'ช่อง A');
   assert.equal(result[1].channelName, 'ช่องทาง 99');
   assert.equal(result[2].ageHours, 48);
-  const { won, lost } = context.summarizeOverdue(result);
-  assert.equal(won, 1050);
-  assert.equal(lost, -300);
+  const { receivable, payable, count } = context.splitPending(Array.from(result, r => r.tx));
+  assert.deepEqual([receivable, payable, count], [1050, 300, 3]);
 });
 test('alert helpers format age and escape channel names', () => {
   assert.equal(context.formatAge(50), '2 วัน');
   assert.equal(context.formatAge(30), '30 ชม.');
   assert.equal(context.escapeHtml('<b onclick="x">&\''), '&lt;b onclick=&quot;x&quot;&gt;&amp;&#39;');
+});
+test('one commission formula: current, flat and legacy records never give NaN', () => {
+  const comm = t => context.getTxCommission(t);
+  assert.equal(comm({ gross: 10000, commType: 'pct', commVal: 5 }), 500);
+  assert.equal(comm({ gross: 10000, commType: 'flat', commVal: 200 }), 200);
+  assert.equal(comm({ gross: 100, commType: 'flat', commVal: 200 }), 100);
+  assert.equal(comm({ gross: 1000, commPct: 3 }), 30);
+  assert.equal(comm({ gross: 1000 }), 0);
+  assert.equal(comm({ gross: -5000, commType: 'pct', commVal: 5 }), 0);
+  assert.equal(comm({ gross: 33.33, commType: 'pct', commVal: 5 }), 1.67);
+  assert.ok(!/commPct\s*\/\s*100/.test(source), 'no screen may compute commission on its own');
+});
+test('money owed in both directions is not netted to zero', () => {
+  const split = context.splitPending([{ net: 5000, isTransferred: false }, { net: -5000, isTransferred: false }, { net: 900, isTransferred: true }]);
+  assert.deepEqual([split.receivable, split.payable, split.count], [5000, 5000, 2]);
+});
+test('amounts accept separators and reject non-numbers', () => {
+  assert.equal(context.parseAmount('12,500'), 12500);
+  assert.equal(context.parseAmount(' ฿1,000.50 '), 1000.5);
+  assert.equal(context.parseAmount('-3000'), -3000);
+  for (const bad of ['', 'abc', '1e5', '5 บาท', '-', '.']) assert.ok(Number.isNaN(context.parseAmount(bad)), bad);
+});
+test('period totals use the Mon-Sun week and calendar month of today', () => {
+  vm.runInContext(`ledgerState.transactions = [
+    {date:'2026-12-22',net:100},{date:'2026-12-21',net:20},{date:'2026-12-20',net:3},{date:'2026-11-30',net:9000}]`, context);
+  const t = context.currentPeriodTotals('2026-12-22');
+  assert.deepEqual([t.today, t.week, t.month, t.monthCount], [100, 120, 123, 3]);
 });
