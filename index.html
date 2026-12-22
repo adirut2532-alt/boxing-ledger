@@ -57,6 +57,7 @@
           <p>สมุดบัญชีมวย 13 ช่องทาง</p>
         </div>
         <div class="header-actions">
+          <button class="alert-btn cloud-btn" id="btn-cloud" data-state="off" aria-label="บัญชีคลาวด์">☁️<span class="cloud-dot"></span></button>
           <button class="alert-btn" id="btn-alerts" title="แจ้งเตือนยอดค้างโอนเกิน 48 ชม." aria-label="แจ้งเตือนยอดค้างโอน">
             ⏰<span class="alert-badge" id="alert-badge" style="display:none">0</span>
           </button>
@@ -99,7 +100,8 @@
               <span>ข้อมูลอยู่ในเครื่องนี้ที่เดียว ถ้าเครื่องหายหรือลบแอป ยอดจะหายหมด</span>
             </div>
             <div class="backup-banner-actions">
-              <button type="button" id="btn-backup-now" class="backup-now">สำรองเลย</button>
+              <button type="button" id="btn-backup-cloud" class="backup-now">เปิดคลาวด์</button>
+              <button type="button" id="btn-backup-now" class="backup-later">สำรองเป็นไฟล์</button>
               <button type="button" id="btn-backup-later" class="backup-later">ไว้ทีหลัง</button>
             </div>
           </div>
@@ -262,7 +264,8 @@
 
           <div class="card-panel data-tools">
             <div class="card-panel-title"><span>ข้อมูลของคุณ</span><small id="last-backup-note"></small></div>
-            <button class="tool-btn primary" id="btn-backup-data">📤 สำรองข้อมูล</button>
+            <button class="tool-btn primary" id="btn-open-cloud">☁️ คลาวด์ (ซิงก์หลายเครื่อง)</button>
+            <button class="tool-btn" id="btn-backup-data">📤 สำรองเป็นไฟล์</button>
             <button class="tool-btn" id="btn-import-data">📥 นำเข้าข้อมูล</button>
             <button class="tool-btn" id="btn-restore-previous" style="display:none"></button>
             <button class="tool-btn" id="btn-reset-channels-names">✏️ รีเซ็ตชื่อช่องทาง</button>
@@ -291,6 +294,53 @@
       
     </main>
     
+  </div>
+
+  <!-- Cloud account -->
+  <div class="alert-panel-overlay" id="cloud-overlay" style="display:none">
+    <div class="alert-panel" role="dialog" aria-modal="true" aria-labelledby="cloud-title">
+      <div class="alert-panel-head">
+        <h3 id="cloud-title">คลาวด์</h3>
+        <button type="button" class="alert-panel-close" id="btn-cloud-close" aria-label="ปิด">×</button>
+      </div>
+      <div class="edit-body">
+        <form id="form-cloud" novalidate>
+          <p class="cloud-intro">เก็บยอดไว้บนคลาวด์ เปลี่ยนเครื่องแล้วไม่หาย และเปิดบนมือถือกับคอมเห็นยอดเดียวกัน</p>
+          <div class="form-group">
+            <label class="form-group-label" for="cloud-email">อีเมล</label>
+            <input type="email" class="input-control" id="cloud-email" autocomplete="username" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="form-group">
+            <label class="form-group-label" for="cloud-password">รหัสผ่าน</label>
+            <input type="password" class="input-control" id="cloud-password" autocomplete="current-password">
+            <small id="cloud-password-hint" style="display:none">ตั้งใหม่สำหรับแอปนี้ อย่างน้อย 6 ตัว ไม่ต้องใช้รหัสของอีเมล</small>
+          </div>
+          <button type="submit" class="btn-submit btn-save-entry" id="btn-cloud-submit"></button>
+          <div class="cloud-links">
+            <button type="button" id="btn-cloud-mode"></button>
+            <button type="button" id="btn-cloud-forgot">ลืมรหัสผ่าน</button>
+          </div>
+        </form>
+
+        <div id="cloud-account" style="display:none">
+          <div class="cloud-status">
+            <strong id="cloud-state"></strong>
+            <span id="cloud-email-shown"></span>
+            <small id="cloud-detail"></small>
+          </div>
+          <button type="button" class="tool-btn" id="btn-cloud-signout" style="width:100%">ออกจากระบบ</button>
+        </div>
+
+        <div id="cloud-choice" style="display:none">
+          <p class="cloud-intro" id="cloud-choice-text"></p>
+          <button type="button" class="btn-submit btn-save-entry" data-pick="merge">รวมทั้งสองฝั่งเข้าด้วยกัน</button>
+          <button type="button" class="tool-btn cloud-wide" data-pick="cloud">ใช้ข้อมูลของบัญชีนี้ ไม่เอาของเครื่องนี้</button>
+          <button type="button" class="tool-btn cloud-wide" data-pick="cancel">ยกเลิก ยังไม่เข้าสู่ระบบ</button>
+          <small class="cloud-note">ก่อนเปลี่ยน ระบบเก็บสำเนาข้อมูลของเครื่องนี้ไว้ให้กดกู้คืนได้</small>
+        </div>
+        <p id="cloud-message" class="cloud-message" role="status"></p>
+      </div>
+    </div>
   </div>
 
   <!-- Edit one entry -->

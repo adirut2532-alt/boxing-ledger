@@ -40,10 +40,10 @@ test('service worker prefers network and falls back offline without deleting unr
   const handlers = {}, deleted = [];
   let offline = false;
   const cache = { put:async()=>{}, match:async()=>new Response('cached') };
-  const c = vm.createContext({ URL, Response, fetch:async()=>{if(offline) throw Error('offline'); return new Response('fresh');}, caches:{open:async()=>cache,keys:async()=>['other-app','boxing-ledger-cache-v4','boxing-ledger-cache-v5'],delete:async key=>deleted.push(key)}, self:{location:{origin:'https://example.com'},registration:{scope:'https://example.com/boxing-ledger/'},clients:{claim:async()=>{}},addEventListener:(name,fn)=>handlers[name]=fn} });
+  const c = vm.createContext({ URL, Response, fetch:async()=>{if(offline) throw Error('offline'); return new Response('fresh');}, caches:{open:async()=>cache,keys:async()=>['other-app','boxing-ledger-cache-v5','boxing-ledger-cache-v6'],delete:async key=>deleted.push(key)}, self:{location:{origin:'https://example.com'},registration:{scope:'https://example.com/boxing-ledger/'},clients:{claim:async()=>{}},addEventListener:(name,fn)=>handlers[name]=fn} });
   vm.runInContext(fs.readFileSync(__dirname+'/../sw.js','utf8'),c);
   let activation; handlers.activate({waitUntil:p=>activation=p}); await activation;
-  assert.deepEqual(deleted,['boxing-ledger-cache-v4']);
+  assert.deepEqual(deleted,['boxing-ledger-cache-v5']);
   for (const expected of ['fresh','cached']) {
     let result; const waits=[];
     handlers.fetch({request:{url:'https://example.com/boxing-ledger/script.js',method:'GET'},waitUntil:p=>waits.push(p),respondWith:p=>result=p});
@@ -139,4 +139,32 @@ test('period totals use the Mon-Sun week and calendar month of today', () => {
     {date:'2026-12-22',net:100},{date:'2026-12-21',net:20},{date:'2026-12-20',net:3},{date:'2026-11-30',net:9000}]`, context);
   const t = context.currentPeriodTotals('2026-12-22');
   assert.deepEqual([t.today, t.week, t.month, t.monthCount], [100, 120, 123, 3]);
+});
+test('sync: only what changed is stamped, deletions are remembered, undo beats the deletion', () => {
+  const state = { channels: [{ id: 1, name: 'A' }], transactions: [{ id: 't-1', net: 5 }, { id: 't-2', net: 7 }], deleted: {} };
+  let index = context.indexRecords(state);
+  state.transactions[0].net = 6;
+  index = context.stampChanges(state, index, 1000);
+  assert.deepEqual([state.transactions[0].u, state.transactions[1].u, state.channels[0].u], [1000, undefined, undefined]);
+  const [gone] = state.transactions.splice(1, 1);
+  index = context.stampChanges(state, index, 2000);
+  assert.equal(state.deleted['t:t-2'], 2000);
+  state.transactions.push(gone);
+  context.stampChanges(state, index, 2000); // same millisecond
+  assert.ok(gone.u > 2000); assert.equal(state.deleted['t:t-2'], undefined);
+});
+test('sync: newer wins both ways, and two devices end up equal', () => {
+  const run = (a, b) => vm.runInContext(`(${(x, y) => {
+    const cloud = new Map();
+    const pass = s => { const { pull, push } = reconcile(localRecords(s), cloud); applyRecords(s, pull); push.forEach(([k, r]) => cloud.set(k, r)); };
+    [x, y, x, y].forEach(pass);
+    const flat = s => JSON.stringify([...localRecords(s)].filter(([, r]) => !r.x).sort());
+    return { equal: flat(x) === flat(y), ids: x.transactions.map(t => t.id + '=' + t.net).sort().join(), names: x.channels.map(c => c.name).join(), idle: reconcile(localRecords(x), cloud).push.length + reconcile(localRecords(y), cloud).pull.length };
+  }})(${JSON.stringify(a)}, ${JSON.stringify(b)})`, context);
+  const ch = (name, u) => [{ id: 1, name, u }];
+  let r = run({ channels: ch('จริง'), transactions: [{ id: 't-1', net: 1, u: 50 }, { id: 't-2', net: 2 }, { id: 't-4', net: 4 }], deleted: { 't:t-3': 90 } },
+              { channels: ch('ใหม่', 80), transactions: [{ id: 't-1', net: 9, u: 40 }, { id: 't-3', net: 3, u: 60 }, { id: 't-5', net: 5 }], deleted: { 't:t-4': 70 } });
+  assert.deepEqual({ ...r }, { equal: true, ids: 't-1=1,t-2=2,t-5=5', names: 'ใหม่', idle: 0 });
+  r = run({ channels: ch('ช่องทางมวย 1'), transactions: [], deleted: {} }, { channels: ch('นุ่น'), transactions: [{ id: 't-1', net: 1 }], deleted: {} });
+  assert.deepEqual({ ...r }, { equal: true, ids: 't-1=1', names: 'นุ่น', idle: 0 });
 });

@@ -1,6 +1,6 @@
-const CACHE_NAME = 'boxing-ledger-cache-v5';
+const CACHE_NAME = 'boxing-ledger-cache-v6';
 const ASSETS = [
-  'index.html', 'style.css', 'script.js', 'manifest.json',
+  'index.html', 'style.css', 'script.js', 'cloud.js', 'manifest.json',
   'assets/icon-192.png', 'assets/icon-512.png'
 ];
 

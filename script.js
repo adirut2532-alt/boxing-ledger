@@ -101,7 +101,8 @@ const sounds = new CleanSoundManager();
 let ledgerState = {
   activeTab: 'dashboard',
   channels: [],       // 13 channels [{id: 1..13, name: "..."}]
-  transactions: [],   // [{id, date, channelId, gross, commPct, net, isTransferred}]
+  transactions: [],   // [{id, date, channelId, gross, commType, commVal, net, isTransferred, u}]
+  deleted: {},        // { recordKey: when } so a deletion also reaches the other devices
   summaryRange: 'daily' // daily, weekly, monthly
 };
 
@@ -137,6 +138,7 @@ function seedInitialBettingData() {
 
   // A new ledger starts empty: sample amounts would be mistaken for real money.
   ledgerState.transactions = [];
+  savedRecords = indexRecords(ledgerState); // defaults are not the person's changes
 }
 
 // Storage Helpers
@@ -144,14 +146,101 @@ const STORAGE_KEY = 'BOXING_BET_LEDGER_STATE';
 const PREVIOUS_KEY = 'BOXING_BET_LEDGER_PREV';       // copy taken before import / clear, for "กู้คืน"
 const UNREADABLE_KEY = 'BOXING_BET_LEDGER_UNREADABLE'; // raw text kept when saved data cannot be parsed
 
-function ledgerSnapshot() {
-  return JSON.stringify({ channels: ledgerState.channels, transactions: ledgerState.transactions });
+// Backup text: the ledger itself, without the sync bookkeeping
+function ledgerBackup() {
+  const plain = ({ u, ...record }) => record;
+  return JSON.stringify({ channels: ledgerState.channels.map(plain), transactions: ledgerState.transactions.map(plain) });
 }
 
-function saveToStorage() {
-  const ok = writeSetting(STORAGE_KEY, ledgerSnapshot());
+// Writes the ledger to this phone as it is.
+function writeLedger() {
+  const { channels, transactions, deleted } = ledgerState;
+  const ok = writeSetting(STORAGE_KEY, JSON.stringify({ channels, transactions, deleted }));
   if (!ok) alert('⚠️ บันทึกลงเครื่องไม่สำเร็จ พื้นที่เก็บข้อมูลอาจเต็ม\nกรุณากดสำรองข้อมูลทันที ก่อนปิดแอป');
   return ok;
+}
+
+// Saves whatever the person just changed, and marks exactly those records as newer.
+function saveToStorage() {
+  savedRecords = stampChanges(ledgerState, savedRecords, Date.now());
+  const ok = writeLedger();
+  if (cloud) cloud.changed();
+  return ok;
+}
+
+// --- Change tracking for cloud sync ---
+// Each channel ("c:3") and entry ("t:t-1700…") is one record with `u` = when it last changed.
+let savedRecords = new Map(); // key -> { content, u } at the last save
+let cloud = null;             // cloud.js once loaded
+
+function eachRecord(state, visit) {
+  state.channels.forEach(ch => visit(`c:${ch.id}`, ch));
+  state.transactions.forEach(t => visit(`t:${t.id}`, t));
+}
+
+function recordContent(record) {
+  return JSON.stringify(record, Object.keys(record).filter(k => k !== 'u').sort());
+}
+
+function indexRecords(state) {
+  const index = new Map();
+  eachRecord(state, (key, r) => index.set(key, { content: recordContent(r), u: r.u || 0 }));
+  return index;
+}
+
+// Compares with the last save instead of trusting every button to report its own change.
+function stampChanges(state, previous, now) {
+  const index = new Map();
+  eachRecord(state, (key, r) => {
+    const content = recordContent(r), before = previous.get(key);
+    if (!before || before.content !== content) {
+      r.u = Math.max(now, (r.u || 0) + 1, ((before && before.u) || 0) + 1, (state.deleted[key] || 0) + 1);
+      delete state.deleted[key];
+    }
+    index.set(key, { content, u: r.u || 0 });
+  });
+  for (const [key, before] of previous) {
+    if (!index.has(key)) state.deleted[key] = Math.max(now, before.u + 1);
+  }
+  return index;
+}
+
+// Everything this device knows: key -> { u, v: record } or { u, x: 1 } when deleted
+function localRecords(state = ledgerState) {
+  const records = new Map();
+  for (const [key, u] of Object.entries(state.deleted)) records.set(key, { u, x: 1 });
+  const untouched = !state.transactions.length; // a new device's default channel names must not reach the cloud
+  eachRecord(state, (key, { u, ...v }) => { if (u || !untouched) records.set(key, { u: u || 0, v }); });
+  return records;
+}
+
+// Newer wins on each record. Records from before sync existed have u 0, so the cloud's copy wins over them.
+function reconcile(local, remote) {
+  const pull = [], push = [];
+  for (const [key, r] of remote) {
+    const l = local.get(key);
+    if (!l || r.u > l.u || (r.u === l.u && recordContent(r.v || {}) !== recordContent(l.v || {}))) {
+      if (l || !r.x) pull.push([key, r]); // a deletion of something never seen here needs nothing
+    }
+  }
+  for (const [key, l] of local) {
+    const r = remote.get(key);
+    if (r ? l.u > r.u : !l.x) push.push([key, { ...l, u: Math.max(l.u, 1) }]);
+  }
+  return { pull, push };
+}
+
+// Puts records from the cloud into the ledger, keeping their own time stamps.
+function applyRecords(state, pulls) {
+  const channels = new Map(state.channels.map(c => [`c:${c.id}`, c]));
+  const entries = new Map(state.transactions.map(t => [`t:${t.id}`, t]));
+  for (const [key, r] of pulls) {
+    const list = key.startsWith('c:') ? channels : entries;
+    if (r.x) { list.delete(key); state.deleted[key] = r.u; }
+    else { list.set(key, { ...r.v, u: r.u }); delete state.deleted[key]; }
+  }
+  state.channels = [...channels.values()].sort((a, b) => a.id - b.id);
+  state.transactions = [...entries.values()];
 }
 
 function normalizeTransactions(transactions) {
@@ -175,6 +264,7 @@ function loadFromStorage() {
     const parsed = JSON.parse(data);
     ledgerState.channels = parsed.channels || [];
     ledgerState.transactions = normalizeTransactions(parsed.transactions || []);
+    ledgerState.deleted = parsed.deleted || {};
 
     // Safety check: Ensure we have exactly 13 channels
     while (ledgerState.channels.length < 13) {
@@ -184,10 +274,12 @@ function loadFromStorage() {
     ledgerState.channels.forEach(ch => {
       if (ch.defaultComm === undefined) ch.defaultComm = 5;
     });
+    savedRecords = indexRecords(ledgerState);
     return true;
   } catch (e) {
     console.error('Saved ledger could not be read; keeping the raw copy.', e);
     writeSetting(UNREADABLE_KEY, data);
+    ledgerState.deleted = {};
     seedInitialBettingData();
     return false;
   }
@@ -224,7 +316,7 @@ const DAY_MS = 86400000;
 
 // null = nothing to remind; otherwise { days } since the last backup (days: null = never)
 function backupReminder(now = Date.now()) {
-  if (ledgerState.transactions.length < 5) return null;
+  if (ledgerState.transactions.length < 5 || readSetting('CLOUD_ON')) return null;
   if (now < Number(readSetting('BACKUP_SNOOZE_UNTIL') || 0)) return null;
   const last = Number(readSetting('LAST_BACKUP_AT') || 0);
   if (!last) return { days: null };
@@ -696,6 +788,12 @@ function renderDailyChart() {
   });
 }
 
+// When an entry was recorded, from its id ("t-<ms>"); 0 for ids from elsewhere
+function entryTime(id) {
+  const stamp = /^t-(\d{13})$/.exec(id);
+  return stamp ? Number(stamp[1]) : 0;
+}
+
 // C. Render Daily Ledger Table (Optimized with DocumentFragment and Pagination)
 function renderLedgerTable() {
   const tbody = document.getElementById('ledger-table-rows');
@@ -721,7 +819,7 @@ function renderLedgerTable() {
 
   // Newest day first; within a day, the latest recorded first
   const order = new Map(ledgerState.transactions.map((t, i) => [t.id, i]));
-  filtered.sort((a, b) => b.date.localeCompare(a.date) || order.get(b.id) - order.get(a.id));
+  filtered.sort((a, b) => b.date.localeCompare(a.date) || entryTime(b.id) - entryTime(a.id) || order.get(b.id) - order.get(a.id));
 
   renderLedgerTotals(filtered, filterChannel !== 'all' || filterStatus !== 'all' || !!filterDate);
 
@@ -1239,6 +1337,189 @@ function setupEntryForm(prefix) {
   return { el, read, fill, setResult, setTransferredBox, updatePreview };
 }
 
+// --- Cloud account panel ---
+const cloudUi = { user: null, state: 'off', detail: '', mode: 'signin', choice: null };
+
+const CLOUD_STATES = {
+  off: 'ยังไม่ได้เปิด', connecting: 'กำลังเชื่อมต่อ…', sending: 'กำลังซิงก์…',
+  synced: 'ซิงก์แล้ว', offline: 'ไม่มีเน็ต จะซิงก์ให้เองเมื่อต่อได้', error: 'ซิงก์ไม่สำเร็จ'
+};
+
+function renderCloudPanel() {
+  const el = id => document.getElementById(id);
+  const state = cloudUi.choice ? 'connecting' : cloudUi.state;
+  el('btn-cloud').dataset.state = state;
+  el('btn-cloud').title = `คลาวด์: ${CLOUD_STATES[state]}`;
+  el('cloud-choice').style.display = cloudUi.choice ? 'block' : 'none';
+  el('cloud-account').style.display = !cloudUi.choice && cloudUi.user ? 'block' : 'none';
+  el('form-cloud').style.display = !cloudUi.choice && !cloudUi.user ? 'block' : 'none';
+  if (cloudUi.user) {
+    el('cloud-email-shown').textContent = cloudUi.user.email;
+    el('cloud-state').textContent = CLOUD_STATES[state];
+    el('cloud-state').dataset.state = state;
+    el('cloud-detail').textContent = state === 'error' ? cloudUi.detail : `${ledgerState.transactions.length} รายการในเครื่องนี้`;
+  }
+  const signup = cloudUi.mode === 'signup';
+  el('cloud-title').textContent = cloudUi.choice ? 'เครื่องนี้มีข้อมูลของตัวเอง' : cloudUi.user ? 'คลาวด์' : signup ? 'สร้างบัญชีคลาวด์' : 'เข้าสู่ระบบคลาวด์';
+  el('btn-cloud-submit').textContent = signup ? 'สร้างบัญชีและเริ่มซิงก์' : 'เข้าสู่ระบบ';
+  el('btn-cloud-mode').textContent = signup ? 'มีบัญชีแล้ว เข้าสู่ระบบ' : 'ยังไม่มีบัญชี สร้างใหม่';
+  el('btn-cloud-forgot').style.display = signup ? 'none' : 'inline-block';
+  el('cloud-password').autocomplete = signup ? 'new-password' : 'current-password';
+  el('cloud-password-hint').style.display = signup ? 'block' : 'none';
+}
+
+function openCloudPanel() {
+  // A ledger that was never on the cloud needs an account first; an empty device is usually the second one
+  cloudUi.mode = !readSetting('CLOUD_LINKED_UID') && ledgerState.transactions.length ? 'signup' : 'signin';
+  cloudMessage('');
+  document.getElementById('toast-banner').classList.remove('show');
+  document.getElementById('cloud-overlay').style.display = 'flex';
+  renderCloudPanel();
+}
+
+function cloudMessage(text, ok = false) {
+  const box = document.getElementById('cloud-message');
+  box.textContent = text;
+  box.classList.toggle('ok', ok);
+}
+
+let cloudLoading = null;
+function loadCloud() {
+  if (!cloudLoading) {
+    cloudLoading = import('./cloud.js').then(module => {
+      cloud = module;
+      module.start({
+        local: () => localRecords(),
+        reconcile,
+        link: linkDevice,
+        apply: applyFromCloud,
+        user(user) {
+          cloudUi.user = user;
+          if (user) writeSetting('CLOUD_ON', '1');
+          else { cloudUi.state = 'off'; cloudUi.choice = null; try { localStorage.removeItem('CLOUD_ON'); } catch (e) { /* ignore */ } }
+          renderCloudPanel();
+          renderBackupReminder();
+        },
+        status(state, detail = '') {
+          if (cloudUi.state === state && cloudUi.detail === detail) return;
+          cloudUi.state = state;
+          cloudUi.detail = detail;
+          renderCloudPanel();
+        }
+      });
+      return module;
+    }).catch(e => { cloudLoading = null; throw e; });
+  }
+  return cloudLoading;
+}
+
+function applyFromCloud(pulls) {
+  applyRecords(ledgerState, pulls);
+  savedRecords = indexRecords(ledgerState);
+  writeLedger();
+  const namesChanged = pulls.some(([key]) => key.startsWith('c:'));
+  if (namesChanged) updateChannelDropdown();
+  // Redrawing would throw away a channel name that is being typed right now
+  const typing = document.activeElement && document.activeElement.classList.contains('channel-card-name');
+  renderDashboard();
+  renderLedgerTable();
+  if (!typing) renderChannels();
+  renderPeriodSummaries();
+}
+
+// First time this device meets this account: never mix two ledgers without asking.
+// Resolves false when the person backs out (they are then signed out).
+async function linkDevice(uid, remote) {
+  const linkedTo = readSetting('CLOUD_LINKED_UID');
+  if (linkedTo === uid) return true;
+  const own = ledgerState.transactions.length;
+  const extra = ledgerState.transactions.filter(t => !remote.has(`t:${t.id}`)).length;
+  const inCloud = [...remote].filter(([key, r]) => key.startsWith('t:') && !r.x).length;
+  if (extra && (inCloud || linkedTo)) {
+    document.getElementById('cloud-choice-text').textContent = inCloud
+      ? `คลาวด์มี ${inCloud} รายการ ส่วนเครื่องนี้มี ${own} รายการ โดย ${extra} รายการยังไม่มีบนคลาวด์`
+      : `เครื่องนี้เคยซิงก์กับบัญชีอื่น และมี ${own} รายการ บัญชีนี้ยังว่างอยู่`;
+    const pick = await new Promise(resolve => {
+      cloudUi.choice = resolve;
+      document.getElementById('cloud-overlay').style.display = 'flex';
+      renderCloudPanel();
+    });
+    cloudUi.choice = null;
+    renderCloudPanel();
+    if (pick === 'cancel') return false;
+    keepPreviousCopy('ก่อนเปิดคลาวด์');
+    if (pick === 'cloud') {
+      ledgerState.deleted = {};
+      seedInitialBettingData();
+    } else if (own > inCloud) {
+      // The fuller ledger is the one in daily use: its channel names win
+      ledgerState.channels.forEach(ch => { ch.u = Date.now(); });
+      savedRecords = indexRecords(ledgerState);
+    }
+  } else if (own) {
+    keepPreviousCopy('ก่อนเปิดคลาวด์');
+  }
+  writeSetting('CLOUD_LINKED_UID', uid);
+  return true;
+}
+
+function setupCloudPanel() {
+  const el = id => document.getElementById(id);
+  const close = () => { if (!cloudUi.choice) el('cloud-overlay').style.display = 'none'; };
+  el('btn-cloud').addEventListener('click', () => { sounds.playClick(); openCloudPanel(); });
+  el('btn-cloud-close').addEventListener('click', () => { if (cloudUi.choice) cloudUi.choice('cancel'); else close(); });
+  el('cloud-overlay').addEventListener('click', e => { if (e.target === el('cloud-overlay')) close(); });
+  el('btn-cloud-mode').addEventListener('click', () => { cloudUi.mode = cloudUi.mode === 'signup' ? 'signin' : 'signup'; cloudMessage(''); renderCloudPanel(); });
+  el('cloud-choice').addEventListener('click', e => {
+    const pick = e.target.dataset.pick;
+    if (pick && cloudUi.choice) { sounds.playClick(); cloudUi.choice(pick); }
+  });
+
+  // Runs one account action with the form locked, and shows what went wrong in plain Thai
+  async function run(action) {
+    const buttons = [...el('cloud-overlay').querySelectorAll('button')].filter(b => b.id !== 'btn-cloud-close');
+    buttons.forEach(b => { b.disabled = true; });
+    cloudMessage('กำลังดำเนินการ…', true);
+    let module = null;
+    try {
+      module = await loadCloud();
+      cloudMessage(await action(module) || '', true);
+    } catch (e) {
+      cloudMessage(module ? module.explain(e) : 'เปิดระบบคลาวด์ไม่ได้ ตรวจสัญญาณเน็ต แล้วปิดเปิดแอปใหม่');
+    } finally {
+      buttons.forEach(b => { b.disabled = false; });
+    }
+  }
+  el('form-cloud').addEventListener('submit', e => {
+    e.preventDefault();
+    const email = el('cloud-email').value.trim(), password = el('cloud-password').value;
+    if (!email || !password) return cloudMessage('กรุณากรอกอีเมลและรหัสผ่าน');
+    run(async module => {
+      await (cloudUi.mode === 'signup' ? module.signUp(email, password) : module.signIn(email, password));
+      el('cloud-password').value = '';
+    });
+  });
+  el('btn-cloud-forgot').addEventListener('click', () => {
+    const email = el('cloud-email').value.trim();
+    if (!email) return cloudMessage('กรอกอีเมลก่อน แล้วกดลืมรหัสผ่านอีกครั้ง');
+    run(async module => { await module.resetPassword(email); return 'ถ้าอีเมลนี้มีบัญชีอยู่ จะได้รับลิงก์ตั้งรหัสผ่านใหม่ (ดูในสแปมด้วย)'; });
+  });
+  el('btn-cloud-signout').addEventListener('click', () => {
+    if (!confirm('ออกจากระบบคลาวด์?\nข้อมูลยังอยู่ในเครื่องนี้ แต่จะไม่ซิงก์จนกว่าจะเข้าใหม่')) return;
+    run(module => module.signOut());
+  });
+  renderCloudPanel();
+
+  // Already signed in on this device: connect quietly; without internet the ledger works as usual
+  if (readSetting('CLOUD_ON')) {
+    cloudUi.state = navigator.onLine ? 'connecting' : 'offline';
+    renderCloudPanel();
+    const connect = () => loadCloud().catch(() => { cloudUi.state = 'offline'; renderCloudPanel(); });
+    connect();
+    window.addEventListener('online', () => { if (!cloud) connect(); });
+  }
+}
+
 // --- 6. Event Listeners & Hooks Binding ---
 window.addEventListener('load', () => {
   // Load state
@@ -1263,6 +1544,7 @@ window.addEventListener('load', () => {
     addForm.updatePreview();
   });
   refreshAll();
+  setupCloudPanel();
 
   // --- Overdue alert wiring ---
   const alertBtn = document.getElementById('btn-alerts');
@@ -1552,7 +1834,7 @@ window.addEventListener('load', () => {
 
   // Clear all data (Reset names + delete all transactions)
   document.getElementById('btn-clear-all-data').addEventListener('click', () => {
-    if (confirm("⚠️ คุณต้องการล้างรายการยอดได้เสียและรีเซ็ตชื่อช่องทางทั้งหมดใช่หรือไม่?\n(ระบบเก็บสำเนาชุดล่าสุดไว้ให้กดกู้คืนได้ 1 ชุด)")) {
+    if (confirm("⚠️ คุณต้องการล้างรายการยอดได้เสียและรีเซ็ตชื่อช่องทางทั้งหมดใช่หรือไม่?\n(ระบบเก็บสำเนาชุดล่าสุดไว้ให้กดกู้คืนได้ 1 ชุด)" + (readSetting('CLOUD_ON') ? '\n\nเปิดคลาวด์อยู่: ข้อมูลในเครื่องอื่นจะถูกล้างด้วย' : ''))) {
       if (!keepPreviousCopy('ก่อนล้างข้อมูล') && !confirm('เก็บสำเนาไว้ไม่สำเร็จ ถ้าล้างตอนนี้จะกู้คืนไม่ได้ ยังจะล้างต่อไหม?')) return;
       sounds.playDeleteSwoosh();
       
@@ -1745,7 +2027,7 @@ window.addEventListener('load', () => {
   // iPhone: the share sheet saves the file to iCloud / LINE in one go. Elsewhere: download dialog.
   async function startBackup() {
     sounds.playClick();
-    const backupStr = JSON.stringify(ledgerState);
+    const backupStr = ledgerBackup();
     const name = `boxing_ledger_backup_${localDateString()}.json`;
     let file = null;
     try { file = new File([backupStr], name, { type: 'application/json' }); } catch (e) { /* very old browser */ }
@@ -1762,6 +2044,8 @@ window.addEventListener('load', () => {
   }
   document.getElementById('btn-backup-data').addEventListener('click', startBackup);
   document.getElementById('btn-backup-now').addEventListener('click', startBackup);
+  document.getElementById('btn-backup-cloud').addEventListener('click', () => { sounds.playClick(); openCloudPanel(); });
+  document.getElementById('btn-open-cloud').addEventListener('click', () => { sounds.playClick(); openCloudPanel(); });
   document.getElementById('btn-backup-later').addEventListener('click', () => {
     sounds.playClick();
     writeSetting('BACKUP_SNOOZE_UNTIL', String(Date.now() + 3 * DAY_MS));

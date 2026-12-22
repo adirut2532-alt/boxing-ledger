@@ -1715,13 +1715,36 @@ button { font-family: var(--font-th); }
 .tool-btn { display: flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid var(--border-color); background: #fff; color: var(--primary-light); border-radius: 8px; padding: 8px 10px; font-size: 0.82rem; font-weight: 500; cursor: pointer; }
 .tool-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .tool-btn.danger { color: var(--loss-color); border-color: var(--loss-border); }
-#btn-restore-previous { grid-column: 1 / -1; }
+#btn-restore-previous, #btn-open-cloud { grid-column: 1 / -1; }
 
 /* Summaries */
 .summary-filter-btn { color: var(--primary-light); min-height: 40px; }
 .summary-filter-btn.active { color: #fff; }
 .summary-settle-labels { gap: 10px; }
 .summary-settle-labels .settle-pending { text-align: right; }
+
+/* Cloud */
+.cloud-btn { position: relative; }
+.cloud-dot { position: absolute; right: 1px; bottom: 1px; width: 11px; height: 11px; border-radius: 50%; border: 2px solid #fff; background: #94a3b8; }
+.cloud-btn[data-state="synced"] .cloud-dot { background: var(--transferred-color); }
+.cloud-btn[data-state="connecting"] .cloud-dot, .cloud-btn[data-state="sending"] .cloud-dot, .cloud-btn[data-state="offline"] .cloud-dot { background: #f59e0b; }
+.cloud-btn[data-state="error"] .cloud-dot { background: var(--loss-color); }
+.cloud-intro { font-size: 0.88rem; color: var(--primary-light); margin-bottom: 14px; }
+#form-cloud .form-group { margin-bottom: 12px; }
+#form-cloud .input-control { height: 46px; }
+#form-cloud small, .cloud-note { font-size: 0.75rem; color: var(--muted); }
+.cloud-links { display: flex; justify-content: space-between; margin-top: 8px; }
+.cloud-links button { background: none; border: none; color: var(--accent); font-size: 0.85rem; min-height: 40px; cursor: pointer; }
+.cloud-status { display: flex; flex-direction: column; gap: 2px; padding: 14px; margin-bottom: 14px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: 0.85rem; overflow-wrap: anywhere; }
+.cloud-status strong { font-size: 1.05rem; color: #b45309; }
+.cloud-status strong[data-state="synced"] { color: #047857; }
+.cloud-status strong[data-state="error"] { color: var(--loss-color); }
+.cloud-wide { width: 100%; margin-top: 10px; }
+.cloud-note { display: block; margin-top: 10px; }
+.cloud-message { font-size: 0.85rem; color: var(--loss-color); margin-top: 10px; }
+.cloud-message:empty { display: none; }
+.cloud-message.ok { color: var(--primary-light); }
+#cloud-overlay button:disabled { opacity: 0.55; cursor: default; }
 
 /* Toast */
 .toast-msg #toast-action { background: none; border: none; color: #93c5fd; font-size: 0.88rem; font-weight: 600; cursor: pointer; padding: 6px 4px; margin: -6px -4px -6px 4px; white-space: nowrap; }
